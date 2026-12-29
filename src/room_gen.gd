@@ -203,6 +203,9 @@ static func _generate_hazards(archetype: String, idx: int, rng: RandomNumberGene
 		for _ in range(count):
 			var p: Vector2 = Vector2(rng.randi_range(300, 900), rng.randi_range(100, 550))
 			hazards.append(_hazard("spikes", p, Vector2(60.0, 30.0), Vector2.ZERO, Vector2.ZERO, 0.0, 0.0, Vector2(0.0, 1.0), 0.0, 0.0, {"dir": "down"}))
+		# Fans in the shaft help the doll cross the vertical drop (PLAN.md §5).
+		hazards.append(_hazard("fan", Vector2(320.0, 400.0), Vector2(80.0, 80.0), Vector2.ZERO, Vector2.ZERO, 0.0, 0.0, Vector2.ZERO, 0.0, 300.0, {}))
+		hazards.append(_hazard("fan", Vector2(760.0, 320.0), Vector2(80.0, 80.0), Vector2.ZERO, Vector2.ZERO, 0.0, 0.0, Vector2.ZERO, 0.0, 300.0, {}))
 
 	elif archetype == "grinder":
 		# Mid-boss: 2 crushers + 3 saws + 1-2 cannons.
@@ -248,9 +251,11 @@ static func _generate_hazards(archetype: String, idx: int, rng: RandomNumberGene
 		hazards.append(_hazard("cannon", Vector2(120.0, 350.0), Vector2(20.0, 20.0), Vector2.ZERO, Vector2.ZERO, 1.8, 0.0, Vector2(1.0, 0.2).normalized(), 0.0, 0.0, {}))
 		hazards.append(_hazard("cannon", Vector2(1160.0, 350.0), Vector2(20.0, 20.0), Vector2.ZERO, Vector2.ZERO, 2.0, 1.0, Vector2(-1.0, 0.2).normalized(), 0.0, 0.0, {}))
 		hazards.append(_hazard("crusher", Vector2(640.0, 60.0), Vector2(50.0, 35.0), Vector2.ZERO, Vector2.ZERO, 2.2, 0.5, Vector2.ZERO, 0.0, 0.0, {}))
-		hazards.append(_hazard("laser", Vector2(800.0, 300.0), Vector2(6.0, 120.0), Vector2(800.0, 200.0), Vector2(800.0, 400.0), 2.0, 0.7, Vector2.ZERO, 0.0, 0.0, {"on_frac": 0.5}))
+		hazards.append(_hazard("laser", Vector2(800.0, 300.0), Vector2(6.0, 120.0), Vector2(800.0, 200.0), Vector2(800.0, 400.0), 2.4, 0.7, Vector2.ZERO, 0.0, 0.0, {"on_frac": 0.5}))
 		hazards.append(_hazard("fan", Vector2(300.0, 450.0), Vector2(80.0, 80.0), Vector2.ZERO, Vector2.ZERO, 0.0, 0.0, Vector2.ZERO, 0.0, 400.0, {}))
 		hazards.append(_hazard("spring", Vector2(900.0, 500.0), Vector2(40.0, 20.0), Vector2.ZERO, Vector2.ZERO, 0.0, 0.0, Vector2(-0.5, -0.87).normalized(), 0.0, 0.0, {}))
+		# Pits appear from room 6; the gauntlet (all types, tight) gets one.
+		hazards.append(_hazard("pit", Vector2(800.0, 696.0), Vector2(100.0, 24.0), Vector2.ZERO, Vector2.ZERO, 0.0, 0.0, Vector2.ZERO, 0.0, 0.0, {}))
 
 	_enforce_distances(hazards, rest, slingshot, exit_pos)
 	return hazards
