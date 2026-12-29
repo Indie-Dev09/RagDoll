@@ -1,61 +1,70 @@
 extends Node2D
 class_name NVHazardLayer
-## RAGDOLL RICOCHET — world agent.
-## Turns a room dict into nodes, animates them, draws them, reports contacts.
-## Parent: world node. z_index below FX, above background.
-## Collision: solids layer 1 mask 2; sensors layer 3 mask 2 (detect ragdoll layer 2).
+## RAGDOLL RICOCHET — world agent: NVHazardLayer.
+##
+## Turns a room dict (from NVRoomGen.generate) into live nodes, animates them on
+## the internal room clock `t_sec`, draws every hazard with the locked palette,
+## and reports contacts through the signals declared below.
+##
+## Parent: the world Node2D (below the FX layer, above the background).
+## Collision layers: solids on layer 1 / mask 2 (ragdoll bodies are layer 2),
+## sensors on layer 3 / mask 2. Ragdoll bodies carry meta kind "ragdoll".
+##
+## Timing: all cycles derive from t_sec, advanced by update(). main.gd owns the
+## update call (called once per frame from _physics_process); this class never
+## calls itself from _process, so there is no double clock.
 
 signal hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 signal near_miss(kind: String, pos: Vector2)
 signal coin_collected(kind: String, pos: Vector2, value: int)
 signal exit_reached()
 
-# Palette (locked, mirrors config).
-const HAZARD_COLORS: Dictionary = {
-	"spikes": Color("#FF3B5C"),
-	"saw": Color("#FF3B5C"),
-	"cannon": Color("#FF3B5C"),
-	"ball": Color("#FF3B5C"),
-	"fan": Color("#35E8FF"),
-	"spring": Color("#FFD24A"),
-	"crusher": Color("#FF3B5C"),
-	"laser": Color("#9B5CFF"),
-	"pit": Color("#9B5CFF"),
-	"exit": Color("#FFD24A"),
-	"wall": Color("#2A2F4A"),
-}
+# --- Viewport and locked timing constants ---
+const VIEWPORT_SIZE: Vector2 = Vector2(1280.0, 720.0)
+const FLOOR_Y: float = 696.0
+const FLOOR_H: float = 24.0
 
-const HAZARD_ORDER: Array[String] = ["spikes", "saw", "cannon", "ball", "fan", "spring", "crusher", "laser", "pit", "wall", "exit"]
-
-# Caps per contract §hazard_layer.gd.
-const CAP_BALLS: int = 16
-const CAP_SAWS: int = 4
-const CAP_CANNONS: int = 4
-const CAP_CRUSHERS: int = 3
-const CAP_LASERS: int = 3
-
-# Cannon ball speed.
+# Cannon balls.
+const BALL_RADIUS: float = 14.0
+const BALL_SPAWN_OFFSET: float = 16.0
 const BALL_SPEED: float = 240.0
+const MAX_BALLS_PER_CANNON: int = 4
+const MAX_BALL_POOL: int = 16
 
-# Crusher cycle: drop 0.12s, hold 0.15s, retract 0.5s, period 2.6s.
+# Crusher cycle in seconds: telegraph -> drop -> hold -> retract -> rest.
+const CRUSHER_PERIOD: float = 2.6
+const CRUSHER_TELEGRAPH: float = 0.5
 const CRUSHER_DROP: float = 0.12
 const CRUSHER_HOLD: float = 0.15
 const CRUSHER_RETRACT: float = 0.5
 
-# Live state.
-var t_sec: float = 0.0
-var time_scale_factor: float = 1.0
-var paused: bool = false
-var flicks: int = 3
+# Laser cycle in seconds: on window, then off, with a pre-blink before on.
+const LASER_PERIOD: float = 2.4
+const LASER_ON_FRAC: float = 0.5
+const LASER_PRE_BLINK: float = 0.25
 
-# Live hazard instances: { "kind", "node": Node, "pos": Vector2, "size": Vector2,
-#   "a": Vector2, "b": Vector2, "period": float, "phase": float, "dir": Vector2,
-#   "angle": float, "speed": float, "state": Dictionary, "on_frac": float }
-var hazards: Array = []
-# Active cannon ball nodes.
-var cannon_balls: Array = []
-# Collected coin/gem node ids (so each is collected once).
-var collected_ids: Array = []
+const MUZZLE_BLINK: float = 0.1
+const EXIT_RADIUS: float = 20.0
+const COIN_RADIUS: float = 8.0
+const GEM_RADIUS: float = 12.0
+
+# Settable property: main.gd assigns the NVRagdoll so near-miss distance
+# checks can read the torso position.
+var ragdoll_ref: Node2D = null
+
+# Live state.
+var _instances: Array = []       # { kind, node, pos, size, anchor, a, b, period, phase, dir, speed, on_frac, active, last_cycle, fire_blink_until, value, consumed }
+var _ball_pool: Array = []       # { node, active, cannon_id, velocity }
+var t_sec: float = 0.0
+var _paused: bool = false
+var _time_scale: float = 1.0
+
+# Per-flick near-miss dedup (cleared by reset_near_miss()), consumed pickups,
+# and the exit guard (fires at most once per room).
+var _near_miss_done: Dictionary = {}
+var _consumed: Dictionary = {}
+var _exit_emitted: bool = false
+
 
 # -----------------------------------------------------------------------
 # Room lifecycle
@@ -64,577 +73,828 @@ var collected_ids: Array = []
 func load_room(room: Dictionary) -> void:
 	clear_room()
 
-	var bounds: Rect2 = room.has("bounds") and room.bounds != null ? room.bounds : Rect2(0, 0, 1280, 720)
-	var exit_pos: Vector2 = room.has("exit") and room.exit != null ? room.exit : Vector2(1080, 100)
-	var flicks_val: int = room.has("flicks") ? int(room.flicks) : 3
-	set_flicks(flicks_val)
+	var exit_pos: Vector2 = Vector2(1080.0, 100.0)
+	if room.has("exit") and room.exit != null:
+		exit_pos = room.exit
 
-	# Walls / floor (StaticBody2D colliders).
-	for wall in room.walls:
-		if wall is Rect2:
-			create_wall(wall.position, wall.size)
+	# Walls and floor slabs: StaticBody2D colliders, layer 1 / mask 2.
+	if room.has("walls"):
+		for wall in room.walls:
+			if wall is Rect2:
+				_create_wall(wall)
 
-	# Hazards (saw, crusher, cannon, laser, spikes, fan, spring, pit).
-	for h in room.hazards:
-		var kind: String = h.has("kind") ? String(h.kind) : ""
-		var pos: Vector2 = h.has("pos") and h.pos != null ? h.pos : Vector2.ZERO
-		var size: Vector2 = h.has("size") and h.size != null ? h.size : Vector2(32, 32)
-		create_hazard(kind, pos, size, h)
+	# Hazards: saw, crusher, cannon, laser, spikes, fan, spring, pit.
+	if room.has("hazards"):
+		for h in room.hazards:
+			if h is Dictionary:
+				var kind: String = h.has("kind") ? String(h.kind) : ""
+				var pos: Vector2 = h.has("pos") and h.pos != null ? h.pos : Vector2.ZERO
+				var size: Vector2 = h.has("size") and h.size != null ? h.size : Vector2(32.0, 32.0)
+				_create_hazard(kind, pos, size, h)
 
-	# Exit portal (Area2D sensor).
-	create_exit(exit_pos)
+	# Exit portal at room.exit.
+	_create_exit(exit_pos)
 
-	# Coins + gem (Area2D sensors).
-	create_coins(room.pickups, bounds)
+	# Coins and gems.
+	if room.has("pickups"):
+		for p in room.pickups:
+			if p is Dictionary:
+				_create_pickup(p)
 
-	reset_room_clock()
+	t_sec = 0.0
+	queue_redraw()
+
 
 func clear_room() -> void:
-	# Remove all hazard nodes and reset state.
-	for child in get_children():
-		child.queue_free()
-	hazards.clear()
-	cannon_balls.clear()
-	collected_ids.clear()
+	# queue_free every instance node and every pooled ball, then reset state.
+	for h in _instances.duplicate():
+		var node: Node = h.get("node", null)
+		if node != null:
+			node.queue_free()
+	_instances.clear()
+	for b in _ball_pool.duplicate():
+		var node: Node = b.get("node", null)
+		if node != null:
+			node.queue_free()
+	_ball_pool.clear()
 	t_sec = 0.0
+	_near_miss_done.clear()
+	_consumed.clear()
+	_exit_emitted = false
+	queue_redraw()
 
-func set_flicks(flick_count: int) -> void:
-	flicks = flick_count
-
-func reset_room_clock() -> void:
-	t_sec = 0.0
 
 func get_hazards() -> Array:
-	return hazards.duplicate()
+	return _instances.duplicate()
+
 
 func set_paused(paused: bool) -> void:
-	self.paused = paused
-	set_process(paused)
-	set_physics_process(paused)
+	_paused = bool(paused)
 
-func add_flick_clear_bonus(v: int) -> void:
-	flicks += int(v)
 
 func time_scale(factor: float) -> void:
-	time_scale_factor = clampf(factor, 0.0, 4.0)
+	_time_scale = float(factor)
+
+
+func reset_near_miss() -> void:
+	_near_miss_done.clear()
+
+
+# -----------------------------------------------------------------------
+# Update / animation (called once per frame by main.gd's _physics_process)
+# -----------------------------------------------------------------------
+
+func update(delta: float) -> void:
+	if _paused:
+		return
+
+	t_sec += delta * _time_scale
+
+	_update_saws()
+	_update_crushers()
+	_update_cannons()
+	_update_balls(delta)
+	_despawn_balls()
+	_check_near_misses()
+
+	queue_redraw()
+
+
+func _update_saws() -> void:
+	for h in _instances:
+		if h.kind != "saw":
+			continue
+		var node: AnimatableBody2D = h.node
+		if not is_instance_valid(node):
+			continue
+		var target: Vector2 = _ping_pong_position(h)
+		node.position = target
+		h.pos = target
+
+
+func _ping_pong_position(h: Dictionary) -> Vector2:
+	var period: float = h.period
+	if period <= 0.0:
+		return h.pos
+	var a: Vector2 = h.a
+	var b: Vector2 = h.b
+	var cyc: float = fposmod(t_sec / period + h.phase, 1.0)
+	# Triangle wave: 0 -> 1 over the first half, 1 -> 0 over the second,
+	# so direction reversals are smooth and continuous.
+	var t0: float = cyc * 2.0
+	if t0 > 1.0:
+		t0 = 2.0 - t0
+	return a.lerp(b, t0)
+
+
+func _update_crushers() -> void:
+	for h in _instances:
+		if h.kind != "crusher":
+			continue
+		var node: StaticBody2D = h.node
+		if not is_instance_valid(node):
+			continue
+		var anchor: Vector2 = h.has("anchor") ? h.anchor : h.pos
+		var size: Vector2 = h.size
+		var period: float = h.period
+		if period <= 0.0:
+			period = CRUSHER_PERIOD
+		var cyc: float = fposmod(t_sec / period + h.phase, 1.0)
+		var end_telegraph: float = CRUSHER_TELEGRAPH
+		var end_drop: float = end_telegraph + CRUSHER_DROP
+		var end_hold: float = end_drop + CRUSHER_HOLD
+		var end_retract: float = end_hold + CRUSHER_RETRACT
+		var drop_dist: float = size.y
+		var y: float = anchor.y
+		var active: bool = false
+		if cyc < end_telegraph:
+			# Telegraph: block sits at the anchor, shadow is drawn below.
+			y = anchor.y
+		elif cyc < end_drop:
+			# Dropping down. Collision/damage active.
+			var td: float = (cyc - end_telegraph) / CRUSHER_DROP
+			y = anchor.y + drop_dist * td
+			active = true
+		elif cyc < end_hold:
+			# Holding at the bottom. Collision/damage active.
+			y = anchor.y + drop_dist
+			active = true
+		elif cyc < end_retract:
+			# Retracting up. Collision/damage active while transitioning.
+			var tr: float = clampf((cyc - end_hold) / CRUSHER_RETRACT, 0.0, 1.0)
+			y = anchor.y + drop_dist * (1.0 - tr)
+			active = true
+		else:
+			# Resting at the top until the next cycle.
+			y = anchor.y
+		node.position = Vector2(anchor.x, y + size.y * 0.5)
+		# Collision is only dangerous while down or transitioning.
+		node.collision_layer = 1 if active else 0
+		h.pos = Vector2(anchor.x, y + size.y * 0.5)
+		h.active = active
+
+
+func _update_cannons() -> void:
+	for h in _instances:
+		if h.kind != "cannon":
+			continue
+		var period: float = h.period
+		if period <= 0.0:
+			period = 2.0
+		var cyc: float = fposmod(t_sec / period + h.phase, 1.0)
+		var prev_cyc: float = h.last_cycle
+		h.last_cycle = cyc
+		# Fire when the cycle wrapped this frame.
+		if prev_cyc <= cyc:
+			continue
+		var cannon_id: int = h.node.get_instance_id()
+		var live: int = 0
+		for b in _ball_pool:
+			if b.active and b.cannon_id == cannon_id:
+				live += 1
+		if live >= MAX_BALLS_PER_CANNON:
+			continue
+		_spawn_ball(h)
+		h.fire_blink_until = t_sec + MUZZLE_BLINK
+
+
+func _spawn_ball(h: Dictionary) -> void:
+	# Reuse a dead ball from the pool instead of alloc/free.
+	var ball: Dictionary = null
+	for b in _ball_pool:
+		if not b.active:
+			ball = b
+			break
+	if ball == null:
+		if _ball_pool.size() >= MAX_BALL_POOL:
+			return
+		var node: AnimatableBody2D = AnimatableBody2D.new()
+		var shape: CircleShape2D = CircleShape2D.new()
+		shape.radius = BALL_RADIUS
+		var coll: CollisionShape2D = CollisionShape2D.new()
+		coll.shape = shape
+		node.add_child(coll)
+		node.collision_layer = 1
+		node.collision_mask = 3
+		node.contact_monitor = true
+		node.max_contacts_reported = 4
+		node.set_meta("kind", "ball")
+		node.connect("body_entered", Callable(self, "_on_ball_body_entered").bind(node))
+		add_child(node)
+		ball = {
+			"node": node,
+			"active": false,
+			"cannon_id": 0,
+			"velocity": Vector2.ZERO,
+		}
+		_ball_pool.append(ball)
+
+	ball.active = true
+	ball.cannon_id = h.node.get_instance_id()
+	var node: AnimatableBody2D = ball.node
+	var dir: Vector2 = h.dir
+	if dir.length() < 0.001:
+		dir = Vector2(1.0, 0.0)
+	dir = dir.normalized()
+	var speed: float = h.speed
+	if speed <= 0.0:
+		speed = BALL_SPEED
+	node.position = h.pos + dir * BALL_SPAWN_OFFSET
+	node.collision_layer = 1
+	node.show()
+	ball.velocity = dir * speed
+
+
+func _update_balls(delta: float) -> void:
+	for b in _ball_pool:
+		if not b.active:
+			continue
+		var node: AnimatableBody2D = b.node
+		if not is_instance_valid(node):
+			b.active = false
+			continue
+		node.position = node.position + b.velocity * delta
+
+
+func _despawn_balls() -> void:
+	for b in _ball_pool:
+		if not b.active:
+			continue
+		var node: Node = b.node
+		if not is_instance_valid(node):
+			b.active = false
+			continue
+		var pos: Vector2 = node.global_position
+		if pos.x < 0.0 or pos.x > VIEWPORT_SIZE.x or pos.y < 0.0 or pos.y > VIEWPORT_SIZE.y:
+			b.active = false
+			node.collision_layer = 0
+			node.hide()
+
+
+func _check_near_misses() -> void:
+	# For each active saw/crusher/laser within near_miss_dist of the doll,
+	# emit near_miss once per hazard per flick.
+	if ragdoll_ref == null:
+		return
+	var center: Vector2 = _doll_center()
+	var dist: float = float(NVConfig.PHYSICS.get("near_miss_dist", 22.0))
+	for h in _instances:
+		var kind: String = h.kind
+		if kind != "saw" and kind != "crusher" and kind != "laser":
+			continue
+		if not _hazard_active(h):
+			continue
+		var key: int = h.node.get_instance_id()
+		if _near_miss_done.has(key):
+			continue
+		if center.distance_to(h.pos) < dist:
+			_near_miss_done[key] = true
+			emit_signal("near_miss", kind, h.pos)
+
+
+func _doll_center() -> Vector2:
+	if ragdoll_ref == null:
+		return Vector2.ZERO
+	if ragdoll_ref.has_method("get_center"):
+		return ragdoll_ref.get_center()
+	return ragdoll_ref.global_position
+
+
+func _hazard_active(h: Dictionary) -> bool:
+	var kind: String = h.kind
+	if kind == "saw":
+		return true
+	if kind == "laser":
+		return _laser_is_on(h)
+	if kind == "crusher":
+		return h.active
+	return false
+
+
+func _laser_is_on(h: Dictionary) -> bool:
+	var period: float = h.period
+	if period <= 0.0:
+		period = LASER_PERIOD
+	var on_frac: float = h.on_frac
+	if on_frac <= 0.0:
+		on_frac = LASER_ON_FRAC
+	var cyc: float = fposmod(t_sec / period + h.phase, 1.0)
+	return cyc < on_frac
+
 
 # -----------------------------------------------------------------------
 # Node creation
 # -----------------------------------------------------------------------
 
-func _make_collider(kind: String, pos: Vector2, size: Vector2, is_sensor: bool = false) -> Node:
+func _create_wall(rect: Rect2) -> void:
+	var is_floor: bool = rect.position.y == FLOOR_Y and rect.size.y == FLOOR_H
+	var kind: String = "floor" if is_floor else "wall"
+	var body: StaticBody2D = StaticBody2D.new()
+	body.position = rect.position + rect.size * 0.5
+	body.collision_layer = 1
+	body.collision_mask = 2
+	body.contact_monitor = true
+	body.max_contacts_reported = 4
+	body.set_meta("kind", kind)
+	var shape: RectangleShape2D = RectangleShape2D.new()
+	shape.size = rect.size
+	var coll: CollisionShape2D = CollisionShape2D.new()
+	coll.shape = shape
+	body.add_child(coll)
+	body.connect("body_entered", Callable(self, "_on_solid_body_entered").bind(body))
+	add_child(body)
+	var inst: Dictionary = _new_instance(kind, body, rect.position + rect.size * 0.5, rect.size, {})
+	_instances.append(inst)
+
+
+func _create_hazard(kind: String, pos: Vector2, size: Vector2, hint: Dictionary) -> void:
 	var node: Node
-	if is_sensor:
-		node = Area2D.new()
-	else:
-		node = StaticBody2D.new()
-	node.position = pos
-	node.set_meta("kind", kind)
-	if not is_sensor:
-		node.collision_layer = 1   # world/hazards
-		node.collision_mask = 2    # ragdoll
+	var is_sensor: bool = kind in ["fan", "spring", "pit", "laser"]
+
+	if kind == "saw":
+		node = _make_solid(AnimatableBody2D.new(), pos, size, kind)
+		var shape: CircleShape2D = CircleShape2D.new()
+		shape.radius = size.x * 0.5
+		var coll: CollisionShape2D = CollisionShape2D.new()
+		coll.shape = shape
+		node.add_child(coll)
+	elif kind in ["spikes", "cannon", "crusher"]:
+		node = _make_solid(StaticBody2D.new(), pos + size * 0.5, size, kind)
 		var shape: RectangleShape2D = RectangleShape2D.new()
 		shape.size = size
 		var coll: CollisionShape2D = CollisionShape2D.new()
 		coll.shape = shape
 		node.add_child(coll)
-		node.connect("body_entered", Callable(self, "_on_hazard_body_entered").bind(node))
 	else:
-		node.collision_layer = 3   # detect ragdoll
-		node.collision_mask = 2    # ragdoll layer
-		node.connect("area_entered", Callable(self, "_on_sensor_area_entered").bind(node))
-	add_child(node)
-	return node
-
-func create_wall(pos: Vector2, size: Vector2) -> void:
-	var node: Node = _make_collider("wall", pos, size, false)
-	node.name = "wall"
-
-func create_hazard(kind: String, pos: Vector2, size: Vector2, hint: Dictionary) -> void:
-	var node: Node
-	var is_sensor: bool = kind in ["fan", "spring", "pit", "exit"]
-	node = _make_collider(kind, pos, size, is_sensor)
-	node.name = kind
-
-	# Animatable movers (saw, crusher, cannon balls need AnimatableBody2D to push).
-	if kind == "saw" or kind == "crusher" or kind == "cannon":
-		# Rebuild as AnimatableBody2D for movement.
-		node.queue_free()
-		node = AnimatableBody2D.new()
-		node.position = pos
-		node.collision_layer = 1
+		# Fan, spring, pit, laser (and any unknown kind as a safe fallback).
+		node = Area2D.new()
+		node.collision_layer = 3
 		node.collision_mask = 2
 		node.set_meta("kind", kind)
-		var shape: RectangleShape2D = RectangleShape2D.new()
-		shape.size = size
-		var coll: CollisionShape2D = CollisionShape2D.new()
-		coll.shape = shape
-		node.add_child(coll)
-		node.connect("body_entered", Callable(self, "_on_hazard_body_entered").bind(node))
-		add_child(node)
+		if kind == "laser":
+			var a: Vector2 = hint.has("a") and hint.a != null ? hint.a : pos - Vector2(0.0, size.y * 0.5)
+			var b: Vector2 = hint.has("b") and hint.b != null ? hint.b : pos + Vector2(0.0, size.y * 0.5)
+			var length: float = a.distance_to(b)
+			var shape: RectangleShape2D = RectangleShape2D.new()
+			shape.size = Vector2(max(length, 4.0), 6.0)
+			var coll: CollisionShape2D = CollisionShape2D.new()
+			coll.shape = shape
+			coll.rotation = (b - a).angle()
+			node.add_child(coll)
+			node.position = (a + b) * 0.5
+		else:
+			var shape: RectangleShape2D = RectangleShape2D.new()
+			shape.size = size
+			var coll: CollisionShape2D = CollisionShape2D.new()
+			coll.shape = shape
+			node.add_child(coll)
+			node.position = pos + size * 0.5
 
-	var h: Dictionary = {
+	if is_sensor:
+		node.connect("body_entered", Callable(self, "_on_sensor_body_entered").bind(node))
+	else:
+		node.connect("body_entered", Callable(self, "_on_solid_body_entered").bind(node))
+	add_child(node)
+
+	var inst: Dictionary = _new_instance(kind, node, node.position, size, hint)
+	if kind == "crusher":
+		inst.anchor = pos  # ceiling anchor; the block hangs below it
+	_instances.append(inst)
+
+
+func _make_solid(body: Node, position: Vector2, size: Vector2, kind: String) -> Node:
+	body.position = position
+	body.collision_layer = 1
+	body.collision_mask = 2
+	body.contact_monitor = true
+	body.max_contacts_reported = 4
+	body.set_meta("kind", kind)
+	return body
+
+
+func _new_instance(kind: String, node: Node, pos: Vector2, size: Vector2, hint: Dictionary) -> Dictionary:
+	var value: int = 1
+	if hint.has("value"):
+		value = int(hint.value)
+	return {
 		"kind": kind,
 		"node": node,
 		"pos": pos,
 		"size": size,
+		"anchor": pos,
 		"a": hint.has("a") and hint.a != null ? hint.a : Vector2.ZERO,
 		"b": hint.has("b") and hint.b != null ? hint.b : Vector2.ZERO,
 		"period": hint.has("period") ? float(hint.period) : 0.0,
 		"phase": hint.has("phase") ? float(hint.phase) : 0.0,
 		"dir": hint.has("dir") and hint.dir != null ? hint.dir : Vector2.ZERO,
-		"angle": hint.has("angle") ? float(hint.angle) : 0.0,
 		"speed": hint.has("speed") ? float(hint.speed) : 0.0,
-		"state": hint.has("state") ? hint.state : {},
 		"on_frac": hint.has("on_frac") ? float(hint.on_frac) : 0.5,
+		"active": false,
 		"last_cycle": 0.0,
-		"balls_spawned": 0,
+		"fire_blink_until": 0.0,
+		"value": value,
+		"consumed": false,
 	}
-	hazards.append(h)
 
-func create_exit(pos: Vector2) -> void:
-	var exit_node: Area2D = Area2D.new()
-	exit_node.position = pos
-	exit_node.collision_layer = 3
-	exit_node.collision_mask = 2
-	exit_node.set_meta("kind", "exit")
+
+func _create_exit(pos: Vector2) -> void:
+	var area: Area2D = Area2D.new()
+	area.position = pos
+	area.collision_layer = 3
+	area.collision_mask = 2
+	area.set_meta("kind", "exit")
 	var shape: CircleShape2D = CircleShape2D.new()
-	shape.radius = 18.0
+	shape.radius = EXIT_RADIUS
 	var coll: CollisionShape2D = CollisionShape2D.new()
 	coll.shape = shape
-	exit_node.add_child(coll)
-	exit_node.connect("area_entered", Callable(self, "_on_exit_area_entered").bind(exit_node))
-	add_child(exit_node)
-	var h: Dictionary = {
-		"kind": "exit",
-		"node": exit_node,
-		"pos": pos,
-		"size": Vector2(36, 36),
-		"a": Vector2.ZERO,
-		"b": Vector2.ZERO,
-		"period": 0.0,
-		"phase": 0.0,
-		"dir": Vector2.ZERO,
-		"angle": 0.0,
-		"speed": 0.0,
-		"state": {},
-		"on_frac": 0.5,
-		"last_cycle": 0.0,
-		"balls_spawned": 0,
-	}
-	hazards.append(h)
+	area.add_child(coll)
+	area.connect("body_entered", Callable(self, "_on_exit_body_entered").bind(area))
+	add_child(area)
+	var inst: Dictionary = _new_instance("exit", area, pos, Vector2(EXIT_RADIUS * 2.0, EXIT_RADIUS * 2.0), {})
+	_instances.append(inst)
 
-func create_coins(pickups: Array, bounds: Rect2) -> void:
-	for pickup in pickups:
-		var kind: String = pickup.has("kind") ? String(pickup.kind) : ""
-		var pos: Vector2 = pickup.has("pos") and pickup.pos != null ? pickup.pos : Vector2.ZERO
-		var value: int = pickup.has("value") ? int(pickup.value) : 1
-		if kind == "coin" or kind == "gem":
-			var area: Area2D = Area2D.new()
-			area.position = pos
-			area.collision_layer = 3
-			area.collision_mask = 2
-			area.set_meta("kind", kind)
-			area.set_meta("value", value)
-			var shape: CircleShape2D = CircleShape2D.new()
-			shape.radius = 10.0 if kind == "coin" else 14.0
-			var coll: CollisionShape2D = CollisionShape2D.new()
-			coll.shape = shape
-			area.add_child(coll)
-			area.connect("area_entered", Callable(self, "_on_coin_area_entered").bind(area))
-			add_child(area)
-			var h: Dictionary = {
-				"kind": kind,
-				"node": area,
-				"pos": pos,
-				"size": Vector2(20, 20),
-				"value": value,
-				"a": Vector2.ZERO,
-				"b": Vector2.ZERO,
-				"period": 0.0,
-				"phase": 0.0,
-				"dir": Vector2.ZERO,
-				"angle": 0.0,
-				"speed": 0.0,
-				"state": {},
-				"on_frac": 0.5,
-				"last_cycle": 0.0,
-				"balls_spawned": 0,
-			}
-			hazards.append(h)
+
+func _create_pickup(p: Dictionary) -> void:
+	var kind: String = p.has("kind") ? String(p.kind) : ""
+	if kind != "coin" and kind != "gem":
+		return
+	var pos: Vector2 = p.has("pos") and p.pos != null ? p.pos : Vector2.ZERO
+	var value: int = p.has("value") ? int(p.value) : 1
+	var radius: float = COIN_RADIUS if kind == "coin" else GEM_RADIUS
+	var area: Area2D = Area2D.new()
+	area.position = pos
+	area.collision_layer = 3
+	area.collision_mask = 2
+	area.set_meta("kind", kind)
+	area.set_meta("value", value)
+	var shape: CircleShape2D = CircleShape2D.new()
+	shape.radius = radius
+	var coll: CollisionShape2D = CollisionShape2D.new()
+	coll.shape = shape
+	area.add_child(coll)
+	area.connect("body_entered", Callable(self, "_on_pickup_body_entered").bind(area))
+	add_child(area)
+	var inst: Dictionary = _new_instance(kind, area, pos, Vector2(radius * 2.0, radius * 2.0), p)
+	inst.value = value
+	_instances.append(inst)
+
 
 # -----------------------------------------------------------------------
 # Contact / overlap handlers
 # -----------------------------------------------------------------------
 
-func _on_hazard_body_entered(hazard_node: Node, body: Node) -> void:
+func _on_solid_body_entered(solid: Node, body: Node) -> void:
 	if not body.has_meta("kind"):
 		return
-	var body_kind: String = body.get_meta("kind", "")
-	if body_kind != "ragdoll":
+	if body.get_meta("kind", "") != "ragdoll":
 		return
-	var kind: String = hazard_node.get_meta("kind", "wall")
-	var pos: Vector2 = hazard_node.global_position
+	var kind: String = solid.get_meta("kind", "wall")
 	var impulse: float = 0.0
 	if body is RigidBody2D:
 		impulse = body.linear_velocity.length()
-	emit_signal("hazard_contact", kind, pos, impulse, body)
+	emit_signal("hazard_contact", kind, solid.global_position, impulse, body)
 
-func _on_sensor_area_entered(sensor_node: Node, area: Area2D) -> void:
-	if not area.has_meta("kind"):
+
+func _on_sensor_body_entered(sensor: Node, body: Node) -> void:
+	if not body.has_meta("kind"):
 		return
-	var area_kind: String = area.get_meta("kind", "")
-	if area_kind != "ragdoll":
+	if body.get_meta("kind", "") != "ragdoll":
 		return
-	var kind: String = sensor_node.get_meta("kind", "")
-	var pos: Vector2 = sensor_node.global_position
-	if kind == "coin" or kind == "gem":
-		var node_id: int = sensor_node.get_instance_id()
-		if node_id in collected_ids:
+	var kind: String = sensor.get_meta("kind", "")
+	var pos: Vector2 = sensor.global_position
+	if kind == "laser":
+		# Only report while the laser is in its on window.
+		var h: Dictionary = _instance_for_node(sensor)
+		if not _laser_is_on(h):
 			return
-		collected_ids.append(node_id)
-		var value: int = sensor_node.get_meta("value", 1)
-		sensor_node.hide()
-		emit_signal("coin_collected", kind, pos, value)
-	elif kind == "fan":
-		# Fan is a zone; near-miss style push handled by main reading get_hazards().
-		emit_signal("near_miss", "fan", pos)
-	elif kind == "spring":
-		emit_signal("near_miss", "spring", pos)
-	elif kind == "pit":
-		emit_signal("near_miss", "pit", pos)
+	emit_signal("hazard_contact", kind, pos, 0.0, body)
 
-func _on_coin_area_entered(coin_area: Area2D, area: Area2D) -> void:
-	if not area.has_meta("kind"):
+
+func _on_exit_body_entered(exit_area: Area2D, body: Node) -> void:
+	if not body.has_meta("kind"):
 		return
-	if area.get_meta("kind", "") != "ragdoll":
+	if body.get_meta("kind", "") != "ragdoll":
 		return
-	var node_id: int = coin_area.get_instance_id()
-	if node_id in collected_ids:
+	if _exit_emitted:
 		return
-	collected_ids.append(node_id)
-	var kind: String = coin_area.get_meta("kind", "coin")
-	var value: int = coin_area.get_meta("value", 1)
-	var pos: Vector2 = coin_area.global_position
-	coin_area.hide()
+	_exit_emitted = true
+	exit_reached.emit()
+
+
+func _on_pickup_body_entered(area: Area2D, body: Node) -> void:
+	if not body.has_meta("kind"):
+		return
+	if body.get_meta("kind", "") != "ragdoll":
+		return
+	var node_id: int = area.get_instance_id()
+	if _consumed.has(node_id):
+		return
+	_consumed[node_id] = true
+	var kind: String = area.get_meta("kind", "coin")
+	var value: int = int(area.get_meta("value", 1))
+	var pos: Vector2 = area.global_position
+	area.hide()
+	area.collision_layer = 0
 	emit_signal("coin_collected", kind, pos, value)
 
-func _on_exit_area_entered(exit_area: Area2D, area: Area2D) -> void:
-	if not area.has_meta("kind"):
-		return
-	if area.get_meta("kind", "") != "ragdoll":
-		return
-	emit_signal("exit_reached")
-
-# -----------------------------------------------------------------------
-# Update / animation
-# -----------------------------------------------------------------------
-
-func update(delta: float) -> void:
-	if paused:
-		return
-	t_sec += delta * time_scale_factor
-	_update_movers(delta)
-	_update_cannons(delta)
-	_despawn_balls()
-	queue_redraw()
-
-func _update_movers(delta: float) -> void:
-	for h in hazards:
-		var kind: String = h.kind
-		var node: Node = h.node
-		if kind == "saw":
-			_ping_pong(h, node, t_sec)
-		elif kind == "crusher":
-			_crusher_move(h, node, t_sec)
-
-func _ping_pong(h: Dictionary, node: Node, t: float) -> void:
-	var period: float = h.period
-	if period <= 0:
-		return
-	var a: Vector2 = h.a
-	var b: Vector2 = h.b
-	var speed: float = h.speed
-	var phase: float = h.phase
-	# Position along rail from phase + t / period.
-	var cyc: float = fposmod(t / period + phase, 1.0)
-	# Triangle wave: 0->1 over first half, 1->0 over second half.
-	var t0: float = cyc * 2.0
-	if t0 > 1.0:
-		t0 = 2.0 - t0
-	var pos: Vector2 = a.lerp(b, t0)
-	if node is AnimatableBody2D:
-		node.position = pos
-	h.pos = pos
-
-func _crusher_move(h: Dictionary, node: Node, cyc_node: Node) -> void:
-	# Placeholder kept for signature compatibility; crusher animated in _crusher_cycle.
-	pass
-
-func _crusher_cycle(h: Dictionary, node: Node, t: float) -> void:
-	var period: float = h.period
-	if period <= 0:
-		period = 2.6
-	var cyc: float = fposmod(t / period + h.phase, 1.0)
-	var anchor: Vector2 = h.pos  # ceiling anchor
-	var size: Vector2 = h.size
-	var drop_dist: float = size.y
-	var y: float = anchor.y
-	if cyc < CRUSHER_DROP:
-		# Dropping down.
-		var td: float = cyc / CRUSHER_DROP
-		y = anchor.y + drop_dist * td
-	elif cyc < CRUSHER_DROP + CRUSHER_HOLD:
-		# Holding at bottom.
-		y = anchor.y + drop_dist
-	else:
-		# Retracting up.
-		var tr: float = (cyc - CRUSHER_DROP - CRUSHER_HOLD) / CRUSHER_RETRACT
-		y = anchor.y + drop_dist * (1.0 - clampf(tr, 0.0, 1.0))
-	if node is AnimatableBody2D:
-		node.position = Vector2(anchor.x, y)
-	h.pos = Vector2(anchor.x, y)
-
-func _update_cannons(delta: float) -> void:
-	for h in hazards:
-		if h.kind != "cannon":
-			continue
-		var period: float = h.period
-		if period <= 0:
-			continue
-		var cyc: float = fposmod(t_sec / period + h.phase, 1.0)
-		var prev_cyc: float = fposmod((t_sec - delta) / period + h.phase, 1.0)
-		# Fire when cycle crosses 0 (wrapped).
-		var fired: bool = false
-		if prev_cyc > 0.9 and cyc < 0.1:
-			fired = true
-		if not fired:
-			continue
-		# Count this cannon's live balls.
-		var live: int = 0
-		for b in cannon_balls:
-			if b.has_meta("cannon_id") and b.get_meta("cannon_id") == h.node.get_instance_id():
-				live += 1
-		if live >= 4:
-			continue
-		_spawn_cannon_ball(h)
-
-func _spawn_cannon_ball(h: Dictionary) -> void:
-	var ball: AnimatableBody2D = AnimatableBody2D.new()
-	var radius: float = 14.0
-	ball.position = h.pos
-	ball.collision_layer = 1
-	ball.collision_mask = 2
-	ball.set_meta("kind", "ball")
-	ball.set_meta("cannon_id", h.node.get_instance_id())
-	var shape: CircleShape2D = CircleShape2D.new()
-	shape.radius = radius
-	var coll: CollisionShape2D = CollisionShape2D.new()
-	coll.shape = shape
-	ball.add_child(coll)
-	ball.connect("body_entered", Callable(self, "_on_ball_body_entered").bind(ball))
-	add_child(ball)
-	cannon_balls.append(ball)
-	var dir: Vector2 = h.dir
-	if dir.length() == 0:
-		dir = Vector2(1.0, 0.0)
-	dir = dir.normalized()
-	# Store velocity on the ball for movement.
-	ball.set_meta("velocity", dir * BALL_SPEED)
-	ball.set_meta("spawn_t", t_sec)
-	# Track count.
-	h.balls_spawned = h.has("balls_spawned") ? int(h.balls_spawned) + 1 : 1
-
-func _despawn_balls() -> void:
-	var bounds: Rect2 = Rect2(0, 0, 1280, 720)
-	var i: int = 0
-	while i < cannon_balls.size():
-		var ball: Node = cannon_balls[i]
-		var pos: Vector2 = ball.global_position
-		if not _in_bounds_point(pos):
-			ball.queue_free()
-			cannon_balls.remove_at(i)
-			continue
-		i += 1
-
-func _update_cannon_balls(delta: float) -> void:
-	for i in range(cannon_balls.size() - 1, -1, -1):
-		var ball: AnimatableBody2D = cannon_balls[i]
-		if ball is AnimatableBody2D:
-			var vel: Vector2 = ball.has_meta("velocity") and ball.velocity != null ? ball.velocity : Vector2.ZERO
-			ball.position += vel * delta
 
 func _on_ball_body_entered(ball: Node, body: Node) -> void:
-	if body.has_meta("kind"):
-		var bk: String = body.get_meta("kind", "")
-		if bk == "ragdoll":
-			emit_signal("hazard_contact", "ball", ball.global_position, ball.linear_velocity.length(), body)
-		elif bk in ["wall", "floor"]:
-			emit_signal("hazard_contact", "ball", ball.global_position, 0.0, body)
+	if not body.has_meta("kind"):
+		return
+	var kind: String = body.get_meta("kind", "")
+	if kind == "ball":
+		return
+	if kind != "ragdoll" and kind != "wall" and kind != "floor":
+		return
+	var velocity: Vector2 = Vector2.ZERO
+	for b in _ball_pool:
+		if b.node == ball:
+			velocity = b.velocity
+			break
+	emit_signal("hazard_contact", "ball", ball.global_position, velocity.length(), body)
+
+
+func _instance_for_node(node: Node) -> Dictionary:
+	for h in _instances:
+		if h.node == node:
+			return h
+	return {}
+
 
 # -----------------------------------------------------------------------
-# Accessors
-# -----------------------------------------------------------------------
-
-func _in_bounds_point(p: Vector2) -> bool:
-	return p.x >= -50 and p.y >= -50 and p.x <= 1330 and p.y <= 770
-
-# -----------------------------------------------------------------------
-# Draw
+# Draw helpers
 # -----------------------------------------------------------------------
 
 func _draw() -> void:
 	var t: float = t_sec
-	for h in hazards:
+	for h in _instances:
+		var node: Node = h.node
+		if not is_instance_valid(node):
+			continue
+		# Collected pickups stay in _instances until clear_room(); skip drawing
+		# them so the gold/cyan circle disappears with the hidden node.
+		if _consumed.has(node.get_instance_id()):
+			continue
 		var kind: String = h.kind
-		var pos: Vector2 = h.has("pos") and h.pos != null ? h.pos : Vector2.ZERO
-		var size: Vector2 = h.has("size") and h.size != null ? h.size : Vector2(32, 32)
-		var color: Color = HAZARD_COLORS.has(kind) ? HAZARD_COLORS[kind] : Color("#FF3B5C")
-		var glow: Color = Color(color.r, color.g, color.b, 0.35)
+		var pos: Vector2 = h.pos
+		var size: Vector2 = h.size
+		_draw_instance(kind, pos, size, h, t)
 
-		if kind == "wall":
+	# Live cannon balls.
+	for b in _ball_pool:
+		if not b.active:
+			continue
+		var node: Node = b.node
+		if not is_instance_valid(node):
+			continue
+		draw_circle(node.global_position, BALL_RADIUS, NVConfig.COLORS["red"])
+		draw_circle(node.global_position, BALL_RADIUS * 0.5, NVConfig.COLORS["white"])
+
+
+func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t: float) -> void:
+	var color: Color = _hazard_color(kind)
+	var glow: Color = Color(color.r, color.g, color.b, 0.35)
+
+	match kind:
+		"wall", "floor":
 			var rect: Rect2 = Rect2(pos - size * 0.5, size)
-			draw_rect(rect, Color("#2A2F4A"))
-			draw_rect(rect, Color("#8A93B8"), false, 2.0)
+			draw_rect(rect, NVConfig.COLORS["slate"])
+			draw_line(rect.position, rect.position + Vector2(size.x, 0.0), NVConfig.COLORS["cyan"], 2.0)
 
-		elif kind == "spikes":
-			draw_spikes(pos, size, color, glow)
+		"spikes":
+			_draw_spikes(pos, size, color, glow)
 
-		elif kind == "saw":
-			draw_saw(pos, size, t, color, glow)
+		"saw":
+			draw_line(h.a, h.b, NVConfig.COLORS["cyan"], 2.0)
+			draw_circle(h.a, 3.0, NVConfig.COLORS["cyan"])
+			draw_circle(h.b, 3.0, NVConfig.COLORS["cyan"])
+			var r: float = size.x * 0.5
+			draw_circle(pos, r * 1.1, glow)
+			var teeth: int = 10
+			var pts: PackedVector2Array = PackedVector2Array()
+			for i in range(teeth * 2):
+				var ang: float = float(i) / float(teeth * 2) * TAU + t * 6.0
+				var rr: float = r if i % 2 == 0 else r * 0.55
+				pts.append(pos + Vector2(cos(ang), sin(ang)) * rr)
+			draw_polyline(pts, color, 2.0, true)
+			draw_circle(pos, r * 0.3, color)
 
-		elif kind == "cannon":
-			draw_cannon(pos, size, h.dir, color, glow)
+		"cannon":
+			var rect: Rect2 = Rect2(pos - size * 0.5, size)
+			draw_rect(rect, color)
+			var dir: Vector2 = h.dir
+			if dir.length() < 0.001:
+				dir = Vector2(1.0, 0.0)
+			dir = dir.normalized()
+			var tip: Vector2 = pos + dir * (size.x * 0.5 + size.y * 0.5 + 8.0)
+			draw_line(pos, tip, NVConfig.COLORS["gold"], 2.0)
+			if t < h.fire_blink_until:
+				var muzzle: Vector2 = pos + dir * size.x * 0.5
+				draw_circle(muzzle, 6.0, NVConfig.COLORS["cyan"])
+				draw_circle(muzzle, 3.0, NVConfig.COLORS["white"])
 
-		elif kind == "ball":
-			draw_circle(pos, 14.0, color, glow)
+		"crusher":
+			_draw_crusher(h, pos, size, t, color, glow)
 
-		elif kind == "crusher":
-			draw_crusher(h, pos, size, t, color, glow)
+		"laser":
+			_draw_laser(h, pos, size, t, color, glow)
 
-		elif kind == "laser":
-			draw_laser(h, pos, size, t, color, glow)
+		"fan":
+			_draw_fan(pos, size, t, color, glow)
 
-		elif kind == "fan":
-			draw_fan(pos, size, color, glow)
+		"spring":
+			_draw_spring(pos, size, t, color, glow)
 
-		elif kind == "spring":
-			draw_spring(pos, size, color, glow)
+		"pit":
+			_draw_pit(pos, size, color, glow)
 
-		elif kind == "pit":
-			draw_rect(Rect2(pos - size * 0.5, size), Color("#9B5CFF44"))
-			draw_rect(Rect2(pos - size * 0.5, size), Color("#9B5CFF"), false, 2.0)
+		"exit":
+			_draw_exit(pos, size, t, color, glow)
 
-		elif kind == "exit":
-			draw_exit(pos, size, t, color, glow)
+		"coin":
+			draw_circle(pos, COIN_RADIUS, NVConfig.COLORS["gold"])
+			draw_circle(pos, COIN_RADIUS * 0.5, NVConfig.COLORS["white"])
 
-	# Draw active cannon balls.
-	for b in cannon_balls:
-		draw_circle(b.global_position, 14.0, Color("#FF3B5C"), Color("#FF3B5C", 0.35))
+		"gem":
+			draw_circle(pos, GEM_RADIUS, NVConfig.COLORS["cyan"])
+			draw_circle(pos, GEM_RADIUS * 0.5, NVConfig.COLORS["white"])
 
-func draw_spikes(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
+		_:
+			draw_rect(Rect2(pos - size * 0.5, size), color)
+
+
+func _draw_spikes(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
 	var half: Vector2 = size * 0.5
-	var pts: PackedVector2Array = PackedVector2Array([
-		pos + Vector2(-half.x, half.y),
-		pos + Vector2(0.0, -half.y),
-		pos + Vector2(half.x, half.y),
-		pos + Vector2(half.x * 0.33, half.y),
-		pos + Vector2(0.0, -half.y * 0.5),
-		pos + Vector2(-half.x * 0.33, half.y),
-	])
-	draw_colored_polygon(pts, color)
-	draw_rect(Rect2(pos - half, size), glow, false, 1.0)
-
-func draw_saw(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
-	var r: float = size.x * 0.5
-	draw_circle(pos, r, glow)
-	# Spinning blade outline.
-	var teeth: int = 8
+	var tooth_w: float = 14.0
+	var cols: int = max(1, int(ceilf(size.x / tooth_w)))
 	var pts: PackedVector2Array = PackedVector2Array()
-	for i in range(teeth * 2):
-		var ang: float = float(i) / float(teeth * 2) * TAU + t * 4.0
-		var rr: float = r if i % 2 == 0 else r * 0.6
-		pts.append(pos + Vector2(cos(ang), sin(ang)) * rr)
-	draw_polyline(pts, color, 2.0, true)
-	draw_circle(pos, r * 0.25, color)
+	pts.append(pos + Vector2(-half.x, half.y))
+	var x: float = -half.x
+	for i in range(cols):
+		pts.append(pos + Vector2(x + tooth_w * 0.5, -half.y))
+		x += tooth_w
+		pts.append(pos + Vector2(x, half.y))
+	draw_colored_polygon(pts, color)
+	draw_rect(Rect2(pos - half, size), glow)
 
-func draw_cannon(pos: Vector2, size: Vector2, dir: Vector2, color: Color, glow: Color) -> void:
-	if dir.length() == 0:
-		dir = Vector2(1.0, 0.0)
-	draw_rect(Rect2(pos - size * 0.5, size), color)
-	draw_rect(Rect2(pos - size * 0.5, size), glow, false, 1.0)
-	# Muzzle flare direction indicator.
-	var tip: Vector2 = pos + dir.normalized() * (size.x * 0.6)
-	draw_line(pos, tip, Color("#FFD24A"), 2.0)
 
-func draw_circle(pos: Vector2, r: float, color: Color, glow: Color) -> void:
-	draw_circle(pos, r, glow)
-	draw_circle(pos, r * 0.6, color)
-
-func draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
+func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
 	var period: float = h.period
-	if period <= 0:
-		period = 2.6
+	if period <= 0.0:
+		period = CRUSHER_PERIOD
 	var cyc: float = fposmod(t / period + h.phase, 1.0)
+	var anchor: Vector2 = h.has("anchor") ? h.anchor : pos
 	var half: Vector2 = size * 0.5
-	# Telegraph shadow before drop.
-	if cyc < CRUSHER_DROP + 0.05:
-		var alpha: float = 1.0 - clampf(cyc / 0.05, 0.0, 1.0)
-		draw_rect(Rect2(pos - half, size), Color(color.r, color.g, color.b, 0.18 * alpha))
-	# Crusher body.
 	var drop_dist: float = size.y
-	var y: float = pos.y
-	if cyc < CRUSHER_DROP:
-		var td: float = cyc / CRUSHER_DROP
-		y = pos.y + drop_dist * td
-	elif cyc < CRUSHER_DROP + CRUSHER_HOLD:
-		y = pos.y + drop_dist
+	var end_telegraph: float = CRUSHER_TELEGRAPH
+	var end_drop: float = end_telegraph + CRUSHER_DROP
+	var end_hold: float = end_drop + CRUSHER_HOLD
+	var end_retract: float = end_hold + CRUSHER_RETRACT
+	# Shadow ring while telegraphing.
+	if cyc < end_telegraph:
+		var shadow: Rect2 = Rect2(anchor.x - half.x, anchor.y + drop_dist - half.y, size.x, size.y)
+		draw_rect(shadow, Color(0.0, 0.0, 0.0, 0.4))
+		_draw_rect_outline(shadow, NVConfig.COLORS["violet"], 2.0)
+	# Block.
+	var y: float = anchor.y
+	if cyc < end_telegraph:
+		y = anchor.y
+	elif cyc < end_drop:
+		y = anchor.y + drop_dist * ((cyc - end_telegraph) / CRUSHER_DROP)
+	elif cyc < end_hold:
+		y = anchor.y + drop_dist
 	else:
-		var tr: float = (cyc - CRUSHER_DROP - CRUSHER_HOLD) / CRUSHER_RETRACT
-		y = pos.y + drop_dist * (1.0 - clampf(tr, 0.0, 1.0))
-	draw_rect(Rect2(Vector2(pos.x - half.x, y - half.y), size), color)
-	draw_rect(Rect2(Vector2(pos.x - half.x, y - half.y), size), glow, false, 1.0)
+		var tr: float = clampf((cyc - end_hold) / CRUSHER_RETRACT, 0.0, 1.0)
+		y = anchor.y + drop_dist * (1.0 - tr)
+	var block: Rect2 = Rect2(anchor.x - half.x, y - half.y, size.x, size.y)
+	draw_rect(block, color)
+	_draw_rect_outline(block, glow, 1.0)
 
-func draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
+
+func _draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
 	var period: float = h.period
-	if period <= 0:
-		period = 2.4
+	if period <= 0.0:
+		period = LASER_PERIOD
 	var on_frac: float = h.on_frac
+	if on_frac <= 0.0:
+		on_frac = LASER_ON_FRAC
 	var cyc: float = fposmod(t / period + h.phase, 1.0)
 	var on: bool = cyc < on_frac
-	# Telegraph blink 0.25s before on.
-	var pre: float = fposmod(t / period + h.phase + 0.25 / period, 1.0)
-	var telegraph: bool = pre < 0.08
-	var a: Vector2 = h.has("a") and h.a != null ? h.a : pos - Vector2(0, size.y * 0.5)
-	var b: Vector2 = h.has("b") and h.b != null ? h.b : pos + Vector2(0, size.y * 0.5)
+	var pre_start: float = 1.0 - LASER_PRE_BLINK / period
+	var telegraph: bool = not on and cyc >= pre_start
+	var a: Vector2 = h.has("a") and h.a != null ? h.a : pos - Vector2(0.0, size.y * 0.5)
+	var b: Vector2 = h.has("b") and h.b != null ? h.b : pos + Vector2(0.0, size.y * 0.5)
 	if telegraph:
-		draw_line(a, b, Color(color.r, color.g, color.b, 0.5), 2.0)
+		_draw_dashed_line(a, b, Color(color.r, color.g, color.b, 0.5), 2.0)
 	if on:
 		draw_line(a, b, color, 4.0)
-		draw_line(a, b, Color(color.r, color.g, color.b, 0.4), 8.0)
+		draw_line(a, b, Color(color.r, color.g, color.b, 0.35), 8.0)
+	draw_circle(a, 4.0, color)
+	draw_circle(b, 4.0, color)
 
-func draw_fan(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
-	draw_rect(Rect2(pos - size * 0.5, size), glow)
-	draw_rect(Rect2(pos - size * 0.5, size), color, false, 2.0)
-	# Blades.
-	var t: float = t_sec
+
+func _draw_dashed_line(from: Vector2, to: Vector2, color: Color, width: float) -> void:
+	var d: Vector2 = to - from
+	var len: float = d.length()
+	if len < 1.0:
+		return
+	var dir: Vector2 = d / len
+	var dash: float = 10.0
+	var gap: float = 6.0
+	var step: float = dash + gap
+	var dist: float = 0.0
+	while dist < len:
+		var end_dist: float = min(dist + dash, len)
+		draw_line(from + dir * dist, from + dir * end_dist, color, width)
+		dist += step
+
+
+func _draw_fan(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
+	var rect: Rect2 = Rect2(pos - size * 0.5, size)
+	draw_rect(rect, Color(color.r, color.g, color.b, 0.15))
+	_draw_rect_outline(rect, color, 2.0)
+	var r: float = size.x * 0.5
 	for i in range(4):
-		var ang: float = float(i) * 0.5 * PI + t * 6.0
-		var r: float = size.x * 0.5
+		var ang: float = float(i) * 0.5 * PI + t * 4.0
 		draw_line(pos, pos + Vector2(cos(ang), sin(ang)) * r, color, 2.0)
-
-func draw_spring(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
 	var half: Vector2 = size * 0.5
-	draw_rect(Rect2(pos - half, size), color)
-	draw_rect(Rect2(pos - half, size), glow, false, 1.0)
-	# Coil lines.
 	for i in range(4):
-		var yy: float = pos.y - half.y + float(i) * size.y / 3.0
-		draw_line(Vector2(pos.x - half.x, yy), Vector2(pos.x + half.x, yy), Color("#FFD24A", 0.5), 1.0)
+		var sx: float = pos.x - half.x + float(i) * (size.x / 3.0)
+		var off: float = fposmod(t * 80.0 + float(i) * 50.0, size.y)
+		draw_line(
+			Vector2(sx, pos.y - half.y - size.y + off),
+			Vector2(sx, pos.y - half.y - size.y * 0.5 + off),
+			Color(color.r, color.g, color.b, 0.5),
+			2.0,
+		)
 
-func draw_exit(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
+
+func _draw_spring(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
+	var half: Vector2 = size * 0.5
+	var rect: Rect2 = Rect2(pos - half, size)
+	draw_rect(rect, color)
+	_draw_rect_outline(rect, glow, 1.0)
+	var coils: int = 6
+	for i in range(coils):
+		var yy: float = pos.y - half.y + float(i + 1) * size.y / float(coils + 1)
+		draw_line(Vector2(pos.x - half.x, yy), Vector2(pos.x + half.x, yy), Color(color.r, color.g, color.b, 0.6), 1.0)
+	draw_circle(pos, 3.0, NVConfig.COLORS["white"])
+
+
+func _draw_pit(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
+	var rect: Rect2 = Rect2(pos - size * 0.5, size)
+	draw_rect(rect, NVConfig.COLORS["bg"])
+	var pulse: float = 0.5 + 0.5 * sin(t * 4.0)
+	var glow_rect: Rect2 = Rect2(pos - size * 0.5 - Vector2(6.0, 6.0), size + Vector2(12.0, 12.0))
+	draw_rect(glow_rect, Color(color.r, color.g, color.b, 0.15 + 0.1 * pulse))
+	_draw_rect_outline(rect, color, 3.0)
+
+
+func _draw_exit(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
 	var r: float = size.x * 0.5
 	var pulse: float = 0.5 + 0.5 * sin(t * 6.0)
-	draw_circle(pos, r * (0.7 + 0.3 * pulse), glow)
-	draw_circle(pos, r * 0.5, color)
-	draw_circle(pos, r * 0.25, Color("#F2F5FF"))
+	var outer: float = r * (0.9 + 0.2 * pulse)
+	var inner: float = r * 0.5
+	_draw_ring(pos, outer, NVConfig.COLORS["gold"], 3.0)
+	_draw_ring(pos, inner, NVConfig.COLORS["cyan"], 2.0)
+	draw_circle(pos, r * 0.2, NVConfig.COLORS["white"])
+	var arrow: float = r * 0.7
+	draw_line(pos, pos + Vector2(0.0, -arrow), NVConfig.COLORS["gold"], 3.0)
+	draw_line(pos + Vector2(0.0, -arrow), pos + Vector2(-4.0, -arrow + 7.0), NVConfig.COLORS["gold"], 3.0)
+	draw_line(pos + Vector2(0.0, -arrow), pos + Vector2(4.0, -arrow + 7.0), NVConfig.COLORS["gold"], 3.0)
+
+
+func _draw_ring(pos: Vector2, radius: float, color: Color, width: float) -> void:
+	var segs: int = 24
+	var pts: PackedVector2Array = PackedVector2Array()
+	for i in range(segs + 1):
+		var ang: float = float(i) / float(segs) * TAU
+		pts.append(pos + Vector2(cos(ang), sin(ang)) * radius)
+	draw_polyline(pts, color, width, false)
+
+
+func _draw_rect_outline(rect: Rect2, color: Color, width: float = 1.0) -> void:
+	var tl: Vector2 = rect.position
+	var tr: Vector2 = rect.position + Vector2(rect.size.x, 0.0)
+	var bl: Vector2 = rect.position + Vector2(0.0, rect.size.y)
+	var br: Vector2 = rect.position + rect.size
+	draw_line(tl, tr, color, width)
+	draw_line(tr, br, color, width)
+	draw_line(br, bl, color, width)
+	draw_line(bl, tl, color, width)
+
+
+func _hazard_color(kind: String) -> Color:
+	match kind:
+		"spikes", "saw", "cannon", "ball", "crusher":
+			return NVConfig.COLORS["red"]
+		"fan":
+			return NVConfig.COLORS["cyan"]
+		"spring", "exit":
+			return NVConfig.COLORS["gold"]
+		"laser", "pit":
+			return NVConfig.COLORS["violet"]
+		"wall", "floor":
+			return NVConfig.COLORS["slate"]
+		_:
+			return NVConfig.COLORS["white"]
