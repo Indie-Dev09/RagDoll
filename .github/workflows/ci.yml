@@ -1,0 +1,81 @@
+name: QA + Web Export
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  godot-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 mesa-utils curl unzip wget xzdb
+
+      - name: Download Godot 4.3-stable Linux binary
+        id: godot-download
+        run: |
+          GODOT_URL="https://github.com/godotengine/godot-builds/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip"
+          curl -L -o godot.zip "$GODOT_URL"
+          unzip -q godot.zip
+          chmod +x Godot_v4.3-stable_linux.x86_64
+          echo "GODOT_BIN=$PWD/Godot_v4.3-stable_linux.x86_64" >> $GITHUB_ENV
+
+      - name: Download Web export templates
+        run: |
+          TEMPLATE_URL="https://github.com/godotengine/godot-builds/releases/download/4.3-stable/Godot_v4.3-stable_export_web.tpz"
+          curl -L -o web_templates.tpz "$TEMPLATE_URL"
+          mkdir -p ~/.local/share/godot/export_templates/4.3.stable/
+          cp web_templates.tpz ~/.local/share/godot/export_templates/4.3.stable/
+          # Also try the standard .zip name in case .tpz isn't right
+          curl -L -o web_templates.zip "https://github.com/godotengine/godot-builds/releases/download/4.3-stable/Godot_v4.3-stable_export_web.tpz" 2>/dev/null || true
+
+      - name: Verify Godot binary runs
+        run: |
+          xvfb-run -a "$GODOT_BIN" --version
+
+      - name: Headless import check (zero script errors)
+        run: |
+          xvfb-run -a "$GODOT_BIN" --headless --path . --import --quit-after 120
+
+      - name: Web export release
+        run: |
+          rm -rf build/web
+          mkdir -p build/web
+          xvfb-run -a "$GODOT_BIN" --headless --path . --export-release "Web" build/web/index.html
+
+      - name: Copy portal config next to index.html
+        run: |
+          cp web/playgama-bridge-config.json build/web/
+
+      - name: Check zip size and list files
+        run: |
+          cd build/web
+          zip -r ../ragdoll_ricochet_web.zip .
+          cd ..
+          SIZE_MB=$(du -m ragdoll_ricochet_web.zip | cut -f1)
+          echo "Zip size: ${SIZE_MB} MB"
+          echo "BUILD_SIZE_MB=${SIZE_MB}" >> $GITHUB_ENV
+          ls -lh build/web/index.html build/web/playgama-bridge-config.json
+
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ragdoll-ricochet-web-build
+          path: build/ragdoll_ricochet_web.zip
+          retention-days: 7
+
+      - name: Fail if zip over 50MB hard limit
+        if: env.BUILD_SIZE_MB > 50
+        run: |
+          echo "Zip size ${BUILD_SIZE_MB} MB exceeds 50 MB hard limit"
+          exit 1
