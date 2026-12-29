@@ -562,12 +562,15 @@ func _on_sensor_body_entered(sensor: Node, body: Node) -> void:
 		return
 	var kind: String = sensor.get_meta("kind", "")
 	var pos: Vector2 = sensor.global_position
+	var impulse: float = 0.0
+	if body is RigidBody2D:
+		impulse = body.linear_velocity.length()
 	if kind == "laser":
 		# Only report while the laser is in its on window.
 		var h: Dictionary = _instance_for_node(sensor)
 		if not _laser_is_on(h):
 			return
-	emit_signal("hazard_contact", kind, pos, 0.0, body)
+	emit_signal("hazard_contact", kind, pos, impulse, body)
 
 
 func _on_exit_body_entered(exit_area: Area2D, body: Node) -> void:
@@ -734,7 +737,7 @@ func _draw_spikes(pos: Vector2, size: Vector2, color: Color, glow: Color) -> voi
 		pts.append(pos + Vector2(x + tooth_w * 0.5, -half.y))
 		x += tooth_w
 		pts.append(pos + Vector2(x, half.y))
-	draw_colored_polygon(pts, color)
+	draw_colored_polygon(pts, PackedColorArray([color]))
 	draw_rect(Rect2(pos - half, size), glow)
 
 
@@ -752,7 +755,7 @@ func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: 
 	var end_retract: float = end_hold + CRUSHER_RETRACT
 	# Shadow ring while telegraphing.
 	if cyc < end_telegraph:
-		var shadow: Rect2 = Rect2(anchor.x - half.x, anchor.y + drop_dist - half.y, size.x, size.y)
+		var shadow: Rect2 = Rect2(anchor.x - half.x, anchor.y + drop_dist, size.x, size.y)
 		draw_rect(shadow, Color(0.0, 0.0, 0.0, 0.4))
 		_draw_rect_outline(shadow, NVConfig.COLORS["violet"], 2.0)
 	# Block.
@@ -766,7 +769,7 @@ func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: 
 	else:
 		var tr: float = clampf((cyc - end_hold) / CRUSHER_RETRACT, 0.0, 1.0)
 		y = anchor.y + drop_dist * (1.0 - tr)
-	var block: Rect2 = Rect2(anchor.x - half.x, y - half.y, size.x, size.y)
+	var block: Rect2 = Rect2(anchor.x - half.x, y, size.x, size.y)
 	draw_rect(block, color)
 	_draw_rect_outline(block, glow, 1.0)
 
