@@ -1,0 +1,252 @@
+extends RefCounted
+class_name NVSaveData
+## Persistent save for RAGDOLL RICOCHET at user://ragdoll_ricochet_save.json.
+## Tolerates missing / corrupt / partial JSON; never crashes. Atomic write where supported.
+
+const SAVE_PATH: String = "user://ragdoll_ricochet_save.json"
+const TMP_PATH: String = "user://ragdoll_ricochet_save.json.tmp"
+
+# Wallet / stats
+var best_score: int = 0
+var coins: int = 0
+var total_coins_earned: int = 0
+var total_runs: int = 0
+var total_clears: int = 0
+var total_rooms_cleared: int = 0
+var total_kills: int = 0
+var best_room: int = 0
+
+# Meta progression
+var upgrades: Dictionary = {}
+var skins: Array = ["dusty"]
+var equipped_skin: String = "dusty"
+
+# Achievements / daily
+var achievements: Dictionary = {}
+var daily_best: Dictionary = {}
+
+# Settings
+var tutorial_seen: bool = false
+var muted: bool = false
+
+func _init() -> void:
+	_reset_defaults()
+
+func _reset_defaults() -> void:
+	best_score = 0
+	coins = 0
+	total_coins_earned = 0
+	total_runs = 0
+	total_clears = 0
+	total_rooms_cleared = 0
+	total_kills = 0
+	best_room = 0
+	upgrades = {}
+	for id in NVConfig.META_ORDER:
+		upgrades[id] = 0
+	skins = ["dusty"]
+	equipped_skin = "dusty"
+	achievements = {}
+	daily_best = {}
+	tutorial_seen = false
+	muted = false
+
+func load_data() -> void:
+	var f: FileAccess = FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if f == null:
+		_reset_defaults()
+		return
+	var text: String = f.get_as_text()
+	f.close()
+	var result: Variant = JSON.parse_string(text)
+	if result == null or typeof(result) != TYPE_DICTIONARY:
+		printerr("NVSaveData: corrupt save, resetting to defaults")
+		_reset_defaults()
+		return
+	_apply_dict(result)
+
+func _apply_dict(d: Dictionary) -> void:
+	best_score = int(d.get("best_score", 0))
+	coins = int(d.get("coins", 0))
+	total_coins_earned = int(d.get("total_coins_earned", 0))
+	total_runs = int(d.get("total_runs", 0))
+	total_clears = int(d.get("total_clears", 0))
+	total_rooms_cleared = int(d.get("total_rooms_cleared", 0))
+	total_kills = int(d.get("total_kills", 0))
+	best_room = int(clamp(int(d.get("best_room", 0)), 0, NVConfig.SCORE.rooms))
+
+	var raw_upgrades: Variant = d.get("upgrades", {})
+	if typeof(raw_upgrades) == TYPE_DICTIONARY:
+		upgrades = {}
+		for id in NVConfig.META_ORDER:
+			upgrades[id] = clamp(int(raw_upgrades.get(id, 0)), 0, NVConfig.get_meta(id).max_level)
+
+	var raw_skins: Variant = d.get("skins", [])
+	if typeof(raw_skins) == TYPE_ARRAY and raw_skins.size() > 0:
+		skins = []
+		for s in raw_skins:
+			var sid: String = String(s)
+			if sid != "" and !skins.has(sid):
+				skins.append(sid)
+		if !skins.has("dusty"):
+			skins.append("dusty")
+	else:
+		skins = ["dusty"]
+
+	equipped_skin = String(d.get("equipped_skin", "dusty"))
+	if !skins.has(equipped_skin):
+		equipped_skin = "dusty"
+
+	var raw_ach: Variant = d.get("achievements", {})
+	if typeof(raw_ach) == TYPE_DICTIONARY:
+		achievements = {}
+		for a in NVConfig.ACHIEVEMENTS:
+			achievements[a.id] = bool(raw_ach.get(a.id, false))
+
+	var raw_daily: Variant = d.get("daily_best", {})
+	if typeof(raw_daily) == TYPE_DICTIONARY:
+		daily_best = {}
+		for k in raw_daily.keys():
+			daily_best[String(k)] = int(raw_daily[k])
+
+	tutorial_seen = bool(d.get("tutorial_seen", false))
+	muted = bool(d.get("muted", false))
+
+func save_data() -> void:
+	var dir: DirAccess = DirAccess.open("user://")
+	var json: String = _to_json()
+	var ok: bool = false
+	var f: FileAccess = FileAccess.open(TMP_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(json)
+		f.close()
+		# Godot 4.3 has no FileAccess.rename; use DirAccess.rename_absolute after closing handles.
+		var err: Error = dir.rename_absolute(TMP_PATH, SAVE_PATH)
+		ok = (err == OK)
+	if not ok:
+		# Direct write fallback (required on web builds).
+		f = FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		if f != null:
+			f.store_string(json)
+			f.close()
+			ok = true
+	if not ok:
+		printerr("NVSaveData: failed to write save file")
+
+func _to_json() -> String:
+	var d: Dictionary = {
+		"best_score": best_score,
+		"coins": coins,
+		"total_coins_earned": total_coins_earned,
+		"total_runs": total_runs,
+		"total_clears": total_clears,
+		"total_rooms_cleared": total_rooms_cleared,
+		"total_kills": total_kills,
+		"best_room": best_room,
+		"upgrades": upgrades,
+		"skins": skins,
+		"equipped_skin": equipped_skin,
+		"achievements": achievements,
+		"daily_best": daily_best,
+		"tutorial_seen": tutorial_seen,
+		"muted": muted,
+	}
+	return JSON.stringify(d)
+
+func add_coins(amount: int) -> void:
+	coins += amount
+	total_coins_earned += amount
+	save_data()
+
+func get_upgrade_level(id: String) -> int:
+	return int(upgrades.get(id, 0))
+
+func upgrade_cost(id: String) -> int:
+	var meta: Dictionary = NVConfig.get_meta(id)
+	if meta == {} or meta.empty():
+		return -1
+	var level: int = get_upgrade_level(id)
+	if level >= meta.max_level:
+		return -1
+	var costs: Array = meta.costs
+	if level < costs.size():
+		return int(costs[level])
+	return -1
+
+func can_buy(id: String) -> bool:
+	return upgrade_cost(id) >= 0 and coins >= upgrade_cost(id)
+
+func buy_upgrade(id: String) -> bool:
+	if not can_buy(id):
+		return false
+	var cost: int = upgrade_cost(id)
+	coins -= cost
+	upgrades[id] = get_upgrade_level(id) + 1
+	total_coins_earned = max(0, total_coins_earned)  # coins spent are not "un-earned"; keep wallet separate
+	save_data()
+	return true
+
+func can_unlock_skin(id: String) -> bool:
+	if skins.has(id):
+		return false
+	var skin: Dictionary = NVConfig.get_skin(id)
+	if skin == {} or skin.empty():
+		return false
+	return coins >= int(skin.cost)
+
+func unlock_skin(id: String) -> bool:
+	if not can_unlock_skin(id):
+		return false
+	coins -= int(NVConfig.get_skin(id).cost)
+	skins.append(id)
+	save_data()
+	return true
+
+func equip_skin(id: String) -> bool:
+	if !skins.has(id):
+		return false
+	equipped_skin = id
+	save_data()
+	return true
+
+func record_run(score: int, rooms_cleared: int, impacts: int, coins_earned: int, daily_key: String, victory: bool) -> bool:
+	total_runs += 1
+	total_coins_earned += coins_earned
+	total_kills += impacts
+	total_rooms_cleared += rooms_cleared
+	if victory:
+		total_clears += 1
+	best_room = max(best_room, int(rooms_cleared))
+	add_coins(coins_earned)
+	var new_best: bool = false
+	if score > best_score:
+		best_score = score
+		new_best = true
+	if daily_key != "":
+		var prev: int = int(daily_best.get(daily_key, 0))
+		if score > prev:
+			daily_best[daily_key] = score
+	save_data()
+	return new_best
+
+func unlock_achievement(id: String) -> bool:
+	if achievements.get(id, false):
+		return false
+	achievements[id] = true
+	var coins_reward: int = 0
+	for a in NVConfig.ACHIEVEMENTS:
+		if a.id == id:
+			coins_reward = int(a.coins)
+			break
+	if coins_reward > 0:
+		add_coins(coins_reward)
+	else:
+		save_data()
+	return true
+
+func is_daily_done(daily_key: String) -> bool:
+	return daily_best.has(daily_key)
+
+func mark_daily_done(daily_key: String) -> void:
+	# mark_daily_done keeps the existing best; runs are recorded via record_run.
+	pass

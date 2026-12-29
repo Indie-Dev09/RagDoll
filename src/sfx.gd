@@ -1,0 +1,259 @@
+extends Node
+class_name NVGameAudio
+## RAGDOLL RICOCHET — synthesized SFX + music.
+## No audio files/assets. Builds 16-bit mono AudioStreamWAV buffers at boot (22050 Hz).
+## Pooled ~14 AudioStreamPlayers, round-robin, ~28 ms throttle per sound name.
+## Safe under headless/dummy audio driver: creates nodes/resources only, never crashes.
+
+const MIX_RATE: int = 22050
+const MUSIC_RATE: int = 11025
+const POOL_SIZE: int = 14
+const THROTTLE: float = 0.028  # seconds between repeats of the same sound name
+
+var _players: Array = []
+var _player_idx: int = 0
+var _last_play: Dictionary = {}
+var _streams: Dictionary = {}
+var _music_player: AudioStreamPlayer2D = null
+var _music_stream: AudioStreamWAV = null
+var _music_playing: bool = false
+var _music_intensity: float = 0.5
+var _muted: bool = false
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+func _ready() -> void:
+	_rng.randomize()
+	_build_streams()
+	_build_music()
+	_make_pool()
+
+func _make_pool() -> void:
+	for _ in range(POOL_SIZE):
+		var pl: AudioStreamPlayer2D = AudioStreamPlayer2D.new()
+		add_child(pl)
+		_players.append(pl)
+
+func _next_player() -> AudioStreamPlayer2D:
+	_player_idx = (_player_idx + 1) % POOL_SIZE
+	return _players[_player_idx]
+
+func _encode_s16(raw: Array) -> PackedByteArray:
+	var data: PackedByteArray = []
+	for v in raw:
+		var i: int = clampi(int(v * 32767.0), -32768, 32767)
+		data.push_back(i & 255)
+		data.push_back((i >> 8) & 255)
+	return data
+
+func _stream(rate: int, duration: float, gen: Callable) -> AudioStreamWAV:
+	var stream: AudioStreamWAV = AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	var n: int = int(rate * duration)
+	var raw: Array = []
+	var peak: float = 0.0
+	for i in range(n):
+		var t: float = float(i) / float(rate)
+		var v: float = float(gen.callv([t]))
+		raw.append(v)
+		peak = max(peak, abs(v))
+	var pcm: Array = []
+	if peak > 0.0:
+		var gain: float = 0.9 / peak
+		for v in raw:
+			pcm.append(clampi(int(v * gain * 32767.0), -32768, 32767))
+	else:
+		for v in raw:
+			pcm.append(int(v * 32767.0))
+	stream.data = _encode_s16(pcm)
+	return stream
+
+func _sin(t: float, f: float) -> float:
+	return sin(t * f * TAU)
+
+func _env(t: float, dur: float, decay: float) -> float:
+	var a: float = 1.0
+	if dur > 0.0:
+		a = 1.0 - clampf(t / dur, 0.0, 1.0)
+	if decay > 0.0:
+		a = a * exp(-t * decay)
+	return clampf(a, 0.0, 1.0)
+
+func _play_stream(stream: AudioStreamWAV, pitch: float, volume_db: float) -> void:
+	if _muted or stream == null:
+		return
+	var pl: AudioStreamPlayer2D = _next_player()
+	pl.stream = stream
+	pl.pitch_scale = pitch
+	pl.volume_db = volume_db
+	pl.play()
+
+func play(sound: String, pitch: float = 1.0, volume_db: float = 0.0) -> void:
+	if _muted:
+		return
+	var now: float = Time.get_ticks_msec() / 1000.0
+	var last: float = float(_last_play.get(sound, -999.0))
+	if now - last < THROTTLE:
+		return
+	_last_play[sound] = now
+	var stream: Variant = _streams.get(sound)
+	if stream == null:
+		return  # unknown names ignored
+	_play_stream(stream, pitch, volume_db)
+
+func set_muted(muted: bool) -> void:
+	_muted = bool(muted)
+	if _muted and _music_playing:
+		set_music_playing(false)
+
+func is_muted() -> bool:
+	return _muted
+
+func set_music_playing(playing: bool) -> void:
+	if _muted:
+		playing = false
+	if _music_player == null:
+		return
+	if playing and not _music_playing:
+		if _music_stream != null:
+			_music_player.stream = _music_stream
+		_music_player.play()
+		_music_playing = true
+	elif not playing and _music_playing:
+		_music_player.stop()
+		_music_playing = false
+
+func set_music_intensity(intensity: float) -> void:
+	_music_intensity = clampf(float(intensity), 0.0, 1.0)
+	if _music_player != null:
+		_music_player.pitch_scale = 1.0 + _music_intensity * 0.05
+		_music_player.volume_db = -14.0 + _music_intensity * 6.0
+
+func _build_streams() -> void:
+	_streams = {}
+	_streams["launch"] = _stream(MIX_RATE, 0.3, func(t):
+		var f: float = 220.0 * exp(-t * 5.0) + 40.0
+		return _sin(t, f) * _env(t, 0.3, 12.0)
+	)
+	_streams["pull"] = _stream(MIX_RATE, 0.05, func(t):
+		return _rng.randf_range(-1.0, 1.0) * _env(t, 0.05, 40.0)
+	)
+	_streams["bounce_soft"] = _stream(MIX_RATE, 0.18, func(t):
+		return (_sin(t, 120.0) + 0.5 * _sin(t, 240.0)) * _env(t, 0.18, 20.0)
+	)
+	_streams["bounce_hard"] = _stream(MIX_RATE, 0.5, func(t):
+		return (_sin(t, 160.0) + 0.7 * _sin(t, 320.0) + 0.3 * _sin(t, 480.0)) * _env(t, 0.5, 8.0)
+	)
+	_streams["saw"] = _stream(MIX_RATE, 0.55, func(t):
+		var s: float = 0.0
+		for h in range(1, 6):
+			s += _sin(t, 150.0 * float(h)) / float(h)
+		return s * _env(t, 0.55, 6.0)
+	)
+	_streams["spike"] = _stream(MIX_RATE, 0.2, func(t):
+		return (_sin(t, 900.0) + _sin(t, 1400.0)) * _env(t, 0.2, 25.0)
+	)
+	_streams["cannon"] = _stream(MIX_RATE, 0.7, func(t):
+		var f: float = 70.0 * exp(-t * 2.0) + 35.0
+		var n: float = _rng.randf_range(-1.0, 1.0)
+		return (_sin(t, f) * 0.6 + n * 0.4) * _env(t, 0.7, 10.0)
+	)
+	_streams["crusher"] = _stream(MIX_RATE, 0.5, func(t):
+		return (_sin(t, 110.0) + 0.5 * _rng.randf_range(-1.0, 1.0)) * _env(t, 0.5, 14.0)
+	)
+	_streams["laser"] = _stream(MIX_RATE, 0.25, func(t):
+		return _sin(t, 900.0) * (0.7 + 0.3 * _sin(t, 12.0)) * _env(t, 0.25, 30.0)
+	)
+	_streams["fan"] = _stream(MIX_RATE, 1.0, func(t):
+		var n: float = _rng.randf_range(-1.0, 1.0)
+		return (_sin(t, 70.0) * 0.3 + n * 0.5) * _env(t, 1.0, 2.0)
+	)
+	_streams["spring"] = _stream(MIX_RATE, 0.35, func(t):
+		var f: float = 140.0 + (520.0 - 140.0) * clampf(t / 0.35, 0.0, 1.0)
+		return _sin(t, f) * _env(t, 0.35, 15.0)
+	)
+	_streams["coin"] = _stream(MIX_RATE, 0.14, func(t):
+		return (_sin(t, 1100.0) + _sin(t, 1650.0)) * _env(t, 0.14, 35.0)
+	)
+	_streams["gem"] = _stream(MIX_RATE, 0.7, func(t):
+		var notes: Array = [1200.0, 1600.0, 2100.0]
+		var idx: int = int(t * 3.0) % notes.size()
+		return _sin(t, notes[idx]) * _env(t, 0.7, 3.0)
+	)
+	_streams["portal"] = _stream(MIX_RATE, 0.9, func(t):
+		var f: float = 400.0 + (1300.0 - 400.0) * clampf(t / 0.9, 0.0, 1.0)
+		return _sin(t, f) * _env(t, 0.9, 5.0)
+	)
+	_streams["style_up"] = _stream(MIX_RATE, 0.16, func(t):
+		var f: float = 600.0 + (1300.0 - 600.0) * clampf(t / 0.16, 0.0, 1.0)
+		return _sin(t, f) * _env(t, 0.16, 40.0)
+	)
+	_streams["card_pick"] = _stream(MIX_RATE, 0.1, func(t):
+		return (_sin(t, 700.0) + _rng.randf_range(-0.5, 0.5)) * _env(t, 0.1, 50.0)
+	)
+	_streams["card_hover"] = _stream(MIX_RATE, 0.05, func(t):
+		return _sin(t, 900.0) * _env(t, 0.05, 60.0)
+	)
+	_streams["click"] = _stream(MIX_RATE, 0.06, func(t):
+		return (_rng.randf_range(-1.0, 1.0) * 0.7 + _sin(t, 1500.0) * 0.3) * _env(t, 0.06, 70.0)
+	)
+	_streams["wipeout"] = _stream(MIX_RATE, 1.1, func(t):
+		var f: float = 420.0 * exp(-t * 2.2) + 70.0
+		return _sin(t, f) * _env(t, 1.1, 4.0)
+	)
+	_streams["win"] = _stream(MIX_RATE, 1.3, func(t):
+		var notes: Array = [330.0, 415.0, 494.0, 660.0]
+		var idx: int = int(t * 4.0) % notes.size()
+		return _sin(t, notes[idx]) * _env(t, 0.25, 2.0) * (0.7 + 0.3 * _sin(t, 4.0))
+	)
+	_streams["new_best"] = _stream(MIX_RATE, 0.9, func(t):
+		var f: float = 550.0 + (1100.0 - 550.0) * clampf(t / 0.9, 0.0, 1.0)
+		return (_sin(t, f) + 0.5 * _sin(t, f * 1.5)) * _env(t, 0.9, 4.0)
+	)
+	_streams["achievement"] = _stream(MIX_RATE, 0.65, func(t):
+		return (_sin(t, 880.0) + _sin(t, 1175.0)) * _env(t, 0.65, 6.0)
+	)
+	_streams["pity"] = _stream(MIX_RATE, 0.4, func(t):
+		var f: float = 130.0 if t < 0.2 else 110.0
+		return _sin(t, f) * _env(t, 0.4, 15.0)
+	)
+	_streams["helmet"] = _stream(MIX_RATE, 0.12, func(t):
+		return (_sin(t, 600.0) + _rng.randf_range(-0.4, 0.4)) * _env(t, 0.12, 45.0)
+	)
+
+func _build_music() -> void:
+	var rate: int = MUSIC_RATE
+	var duration: float = 8.0
+	var n: int = int(rate * duration)
+	var raw: Array = []
+	var peak: float = 0.0
+	var notes: Array = [110.0, 138.6, 164.8, 196.0]
+	for i in range(n):
+		var t: float = float(i) / float(rate)
+		var bar: float = floor(t / 2.0)
+		var note: float = notes[int(bar) % notes.size()]
+		var drone: float = _sin(t, 55.0) * 0.25
+		var sub: float = _sin(t, 27.5) * 0.15
+		var arp: float = _sin(t, note) * 0.2 * _env(t % 2.0, 2.0, 1.0)
+		var v: float = (drone + sub + arp) * (0.5 + 0.5 * _sin(t * 0.5))
+		raw.append(v)
+		peak = max(peak, abs(v))
+	var pcm: Array = []
+	if peak > 0.0:
+		var gain: float = 0.55 / peak
+		for v in raw:
+			pcm.append(clampi(int(v * gain * 32767.0), -32768, 32767))
+	else:
+		for v in raw:
+			pcm.append(int(v * 32767.0))
+	_music_stream = AudioStreamWAV.new()
+	_music_stream.format = AudioStreamWAV.FORMAT_16_BITS
+	_music_stream.mix_rate = rate
+	_music_stream.stereo = false
+	_music_stream.data = _encode_s16(pcm)
+	_music_player = AudioStreamPlayer2D.new()
+	_music_player.stream = _music_stream
+	_music_player.loop = true
+	_music_player.volume_db = -14.0
+	add_child(_music_player)

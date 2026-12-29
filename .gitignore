@@ -1,0 +1,19 @@
+# Godot / RAGDOLL RICOCHET
+# Exported web build (never commit — PLAN.md §17)
+build/
+*.zip
+
+# Import cache
+.import/
+
+# Godot temporary
+*.translation
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Agent scratch (not part of the game repo)
+.claude/
+*.log

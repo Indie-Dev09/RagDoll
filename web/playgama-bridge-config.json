@@ -1,0 +1,13 @@
+{
+	"$schema": "https://bridge.playgama.com/v2/stable/schema.json",
+	"device": {
+		"useBuiltInOrientationPopup": true,
+		"supportedOrientations": ["landscape"]
+	},
+	"advertisement": {
+		"minimumDelayBetweenInterstitial": 60,
+		"interstitial": {
+			"preloadOnStart": true
+		}
+	}
+}

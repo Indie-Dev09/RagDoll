@@ -1,0 +1,115 @@
+extends RefCounted
+## Playgama Bridge v2 + CrazyGames SDK v3 hooks. All calls are guarded and safe off-web.
+
+signal ad_state_changed(active: bool)
+signal audio_enabled_changed(enabled: bool)
+signal pause_requested()
+signal resume_requested()
+
+var _booted: bool = false
+var _web: bool = false
+var _platform: String = "local"
+var _ad_busy: bool = false
+var _gameplay_active: bool = false
+var _audio_enabled: bool = true
+var _gdsignal_cb: Variant = null
+
+func boot() -> void:
+	if _booted:
+		return
+	_booted = true
+	if not OS.has_feature("web"):
+		_platform = "local"
+		return
+	_web = true
+	var script_res: Variant = _eval("(typeof window !== 'undefined' && window.NVJS) ? window.NVJS.platform() : 'none'")
+	_platform = String(script_res) if script_res != null else "web"
+	if script_res == null or _platform == "none":
+		_platform = "web"
+	_register_callbacks()
+
+func _register_callbacks() -> void:
+	if not _web:
+		return
+	var window: Variant = JavaScriptBridge.get_interface("window")
+	if window == null:
+		return
+	var nvjs: Variant = window.NVJS
+	if nvjs == null:
+		return
+	_gdsignal_cb = JavaScriptBridge.create_callback(_on_js_signal)
+	nvjs.onSignal = _gdsignal_cb
+
+func notify_ready() -> void:
+	_call("notifyReady")
+
+func gameplay_start() -> void:
+	_gameplay_active = true
+	_call("gameplayStart")
+
+func gameplay_stop() -> void:
+	if not _gameplay_active:
+		return
+	_gameplay_active = false
+	_call("gameplayStop")
+
+func show_interstitial() -> void:
+	if _ad_busy:
+		return
+	if not _web:
+		return
+	_ad_busy = true
+	ad_state_changed.emit(true)
+	var ok: Variant = _eval("(window.NVJS && window.NVJS.showInterstitial) ? window.NVJS.showInterstitial() : 0")
+	if ok == null or int(ok) == 0:
+		_finish_ad()
+
+func is_ad_busy() -> bool:
+	return _ad_busy
+
+func open_fullscreen() -> void:
+	_call("openFullscreen")
+
+func get_platform_name() -> String:
+	return _platform
+
+func _finish_ad() -> void:
+	if not _ad_busy:
+		return
+	_ad_busy = false
+	ad_state_changed.emit(false)
+
+func _on_js_signal(args: Array) -> void:
+	if args.size() < 1:
+		return
+	var what: String = String(args[0])
+	match what:
+		"ad_start":
+			if not _ad_busy:
+				_ad_busy = true
+				ad_state_changed.emit(true)
+		"ad_end":
+			_finish_ad()
+		"pause":
+			pause_requested.emit()
+		"resume":
+			resume_requested.emit()
+		"audio_on":
+			_audio_enabled = true
+			audio_enabled_changed.emit(true)
+		"audio_off":
+			_audio_enabled = false
+			audio_enabled_changed.emit(false)
+
+func _call(fn_name: String) -> void:
+	if not _web:
+		return
+	_eval("(window.NVJS && window.NVJS.%s) ? (window.NVJS.%s(), 1) : 0" % [fn_name, fn_name])
+
+func _eval(code: String) -> Variant:
+	if not _web:
+		return null
+	var res: Variant = JavaScriptBridge.eval(code)
+	if res is JavaScriptObject:
+		return str(res)
+	return res
