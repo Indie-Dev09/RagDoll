@@ -144,22 +144,9 @@ var _shop_from: String = ""
 func _ready() -> void:
 	randomize()
 
-	# --- Build the world tree (contract §main.gd) ---
-	world = Node2D.new()
-	world.name = "World"
-	add_child(world)
-
-	hazard_layer = NVHazardLayer.new()
-	world.add_child(hazard_layer)
-
-	ragdoll = NVRagdoll.new()
-	world.add_child(ragdoll)   # drawn after hazards so the doll sits on top
-	hazard_layer.ragdoll_ref = ragdoll
-
-	fx_layer = NVFXLayer.new()
-	fx_layer.z_index = 5
-	world.add_child(fx_layer)
-
+	# --- Build the UI tree. Gameplay layers (world, hazards, ragdoll, fx) are
+	# built lazily in _build_world() on first run start so the title screen
+	# stays lightweight for startup memory. ---
 	canvas = CanvasLayer.new()
 	canvas.layer = 10
 	add_child(canvas)
@@ -175,13 +162,6 @@ func _ready() -> void:
 	portal = load("res://src/portal.gd").new()
 
 	# --- Signal wiring (exact signatures per CONTRACT.md) ---
-	ragdoll.body_impact.connect(_on_body_impact)
-	hazard_layer.hazard_contact.connect(_on_hazard_contact)
-	hazard_layer.near_miss.connect(_on_near_miss)
-	hazard_layer.coin_collected.connect(_on_coin_collected)
-	hazard_layer.exit_reached.connect(_on_exit_reached)
-	hazard_layer.cannon_fired.connect(_on_cannon_fired)   # point 79
-
 	ui.play_pressed.connect(_start_run)
 	ui.daily_pressed.connect(_start_daily_run)
 	ui.shop_pressed.connect(_open_shop)
@@ -212,10 +192,6 @@ func _ready() -> void:
 	save.load_data()
 	audio.set_muted(save.muted)
 
-	ragdoll.build(NVConfig.get_skin(save.equipped_skin))
-	_recompute_modifiers()
-	ragdoll.set_physics(_physics_cfg())
-
 	portal.boot()
 	# Precompute static draw data once (reused each frame; no per-frame RNG allocations).
 	var _star_rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -234,9 +210,42 @@ func _ready() -> void:
 	ui.show_title(_title_data())
 	portal.notify_ready()
 
+# Build gameplay layers (world, hazards, ragdoll, fx) once, lazily on first run start.
+# Keeping this out of _ready() keeps the title screen lightweight for startup memory.
+func _build_world() -> void:
+	world = Node2D.new()
+	world.name = "World"
+	add_child(world)
+
+	hazard_layer = NVHazardLayer.new()
+	world.add_child(hazard_layer)
+
+	ragdoll = NVRagdoll.new()
+	world.add_child(ragdoll)   # drawn after hazards so the doll sits on top
+	hazard_layer.ragdoll_ref = ragdoll
+
+	fx_layer = NVFXLayer.new()
+	fx_layer.z_index = 5
+	world.add_child(fx_layer)
+
+	# Signal wiring (gameplay layers, exact signatures per CONTRACT.md).
+	ragdoll.body_impact.connect(_on_body_impact)
+	hazard_layer.hazard_contact.connect(_on_hazard_contact)
+	hazard_layer.near_miss.connect(_on_near_miss)
+	hazard_layer.coin_collected.connect(_on_coin_collected)
+	hazard_layer.exit_reached.connect(_on_exit_reached)
+	hazard_layer.cannon_fired.connect(_on_cannon_fired)   # point 79
+
+	ragdoll.build(NVConfig.get_skin(save.equipped_skin))
+	_recompute_modifiers()
+	ragdoll.set_physics(_physics_cfg())
+
 # --- Run flow ---
 
 func _new_run(daily_run: bool) -> void:
+	# Build gameplay layers lazily on first run start (keeps title-screen memory low).
+	if world == null:
+		_build_world()
 	# Build heavy audio buffers lazily after the title screen (keeps startup memory low).
 	if not _audio_initialized:
 		audio.init()
@@ -1214,7 +1223,7 @@ func _process(delta: float) -> void:
 
 	# Ambient warm dust/pollen drifting around the doll (low count, painterly).
 	_ambient_timer += delta
-	if _ambient_timer > 0.35:
+	if _ambient_timer > 0.35 and ragdoll != null:
 		_ambient_timer = 0.0
 		var _amb_pos: Vector2 = ragdoll.get_center() + Vector2(rand_range(-60.0, 60.0), rand_range(-60.0, 60.0))
 		var _amb_color: Color = NVConfig.COLORS["sunset_gold"].lerp(NVConfig.COLORS["sunset_pink"], randf())
@@ -1277,244 +1286,245 @@ func _draw() -> void:
 	draw_circle(sun_pos, 34.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.30))
 	draw_circle(sun_pos, 14.0, NVConfig.COLORS["sunset_gold"])
 	draw_circle(sun_pos, 6.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.9))
-	# Warm light rays through dust (point 60): cheap low-alpha spokes from the sun.
-	var sun_glow: Color = NVConfig.COLORS["sunset_gold"]
-	var ray_count: int = 8
-	for r in range(ray_count):
-		var ra: float = float(r) * (TAU / float(ray_count)) + _cloud_time * 0.15
-		var rd: Vector2 = Vector2(cos(ra), sin(ra))
-		var ray_c: Color = Color(sun_glow.r, sun_glow.g, sun_glow.b, 0.04)
-		draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
-		draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
+	if state != GameState.TITLE:
+		# Warm light rays through dust (point 60): cheap low-alpha spokes from the sun.
+		var sun_glow: Color = NVConfig.COLORS["sunset_gold"]
+		var ray_count: int = 8
+		for r in range(ray_count):
+			var ra: float = float(r) * (TAU / float(ray_count)) + _cloud_time * 0.15
+			var rd: Vector2 = Vector2(cos(ra), sin(ra))
+			var ray_c: Color = Color(sun_glow.r, sun_glow.g, sun_glow.b, 0.04)
+			draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
+			draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
 
-	# --- Soft clouds (parallax layer 1, slow) ---
-	var cloud_off: Vector2 = cam * 0.15
-	var cloud_cycles: int = int(sz.x / 220.0) + 2
-	for i in range(cloud_cycles):
-		var cx: float = fposmod(float(i) * 220.0 + cloud_off.x, sz.x + 220.0) - 110.0
-		var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
-		var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
-		var ch: float = 44.0
-		# Point 69: depth-of-field feel — far parallax layers (clouds) slightly desaturated,
-		# while the gameplay layer stays tack sharp.
-		var cloud_color: Color = Color(NVConfig.COLORS["text"], 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
-		cloud_color = cloud_color.lerp(Color(0.45, 0.48, 0.58, 1.0), 0.45)
-		draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
-		draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
-		draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
-		draw_circle(Vector2(cx + cw * 0.4, cy + ch * 0.2), ch * 0.45, cloud_color)
+		# --- Soft clouds (parallax layer 1, slow) ---
+		var cloud_off: Vector2 = cam * 0.15
+		var cloud_cycles: int = int(sz.x / 220.0) + 2
+		for i in range(cloud_cycles):
+			var cx: float = fposmod(float(i) * 220.0 + cloud_off.x, sz.x + 220.0) - 110.0
+			var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
+			var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
+			var ch: float = 44.0
+			# Point 69: depth-of-field feel — far parallax layers (clouds) slightly desaturated,
+			# while the gameplay layer stays tack sharp.
+			var cloud_color: Color = Color(NVConfig.COLORS["text"], 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
+			cloud_color = cloud_color.lerp(Color(0.45, 0.48, 0.58, 1.0), 0.45)
+			draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
+			draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
+			draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
+			draw_circle(Vector2(cx + cw * 0.4, cy + ch * 0.2), ch * 0.45, cloud_color)
 
-	# --- Birds (parallax layer 2, medium) ---
-	var bird_off: Vector2 = cam * 0.3
-	var bird_cycles: int = int(sz.x / 300.0) + 2
-	for i in range(bird_cycles):
-		var bx: float = fposmod(float(i) * 300.0 + bird_off.x + _bird_time * 40.0, sz.x + 300.0) - 150.0
-		var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
-		var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
-		var bw: float = 18.0 + 6.0 * flap
-		var bird_color: Color = Color(NVConfig.COLORS["ink"], 0.85)
-		# Simple bird silhouette: two curved wings
-		draw_line(Vector2(bx, by), Vector2(bx - bw * 0.5, by - 6.0), bird_color, 2.0)
-		draw_line(Vector2(bx - bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
-		draw_line(Vector2(bx, by), Vector2(bx + bw * 0.5, by - 6.0), bird_color, 2.0)
-		draw_line(Vector2(bx + bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
+		# --- Birds (parallax layer 2, medium) ---
+		var bird_off: Vector2 = cam * 0.3
+		var bird_cycles: int = int(sz.x / 300.0) + 2
+		for i in range(bird_cycles):
+			var bx: float = fposmod(float(i) * 300.0 + bird_off.x + _bird_time * 40.0, sz.x + 300.0) - 150.0
+			var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
+			var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
+			var bw: float = 18.0 + 6.0 * flap
+			var bird_color: Color = Color(NVConfig.COLORS["ink"], 0.85)
+			# Simple bird silhouette: two curved wings
+			draw_line(Vector2(bx, by), Vector2(bx - bw * 0.5, by - 6.0), bird_color, 2.0)
+			draw_line(Vector2(bx - bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
+			draw_line(Vector2(bx, by), Vector2(bx + bw * 0.5, by - 6.0), bird_color, 2.0)
+			draw_line(Vector2(bx + bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
 
-	# --- Parallax skyline silhouettes with lit windows ---
-	var sky_off: Vector2 = cam * 0.5
-	var skyline_y: float = 560.0
-	var building_w: float = 90.0
-	var building_gap: float = 20.0
-	var building_count: int = int(sz.x / (building_w + building_gap)) + 2
-	for i in range(building_count):
-		var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
-		var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
-		# Point 51: noise-seeded skyline variation so stretches never repeat.
-		var hash: int = abs(run_seed * 1009 + i * 131) % 1000
-		var noise: float = (float(hash % 100) / 100.0) * 2.0 - 1.0
-		bh += noise * 18.0
-		bh = clampf(bh, 80.0, 220.0)
-		var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
-		# Ink-style silhouette
-		draw_rect(rect, NVConfig.COLORS["ink"])
-		draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
-		# Lit windows (small warm squares)
-		var wx: float = bx + 8.0
-		while wx < bx + building_w - 8.0:
-			var wy: float = skyline_y - bh + 12.0
-			while wy < skyline_y - 12.0:
-				var lit: bool = (sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6)
-				if lit:
-					draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
-				wy += 14.0
+		# --- Parallax skyline silhouettes with lit windows ---
+		var sky_off: Vector2 = cam * 0.5
+		var skyline_y: float = 560.0
+		var building_w: float = 90.0
+		var building_gap: float = 20.0
+		var building_count: int = int(sz.x / (building_w + building_gap)) + 2
+		for i in range(building_count):
+			var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
+			var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
+			# Point 51: noise-seeded skyline variation so stretches never repeat.
+			var hash: int = abs(run_seed * 1009 + i * 131) % 1000
+			var noise: float = (float(hash % 100) / 100.0) * 2.0 - 1.0
+			bh += noise * 18.0
+			bh = clampf(bh, 80.0, 220.0)
+			var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
+			# Ink-style silhouette
+			draw_rect(rect, NVConfig.COLORS["ink"])
+			draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
+			# Lit windows (small warm squares)
+			var wx: float = bx + 8.0
+			while wx < bx + building_w - 8.0:
+				var wy: float = skyline_y - bh + 12.0
+				while wy < skyline_y - 12.0:
+					var lit: bool = (sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6)
+					if lit:
+						draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
+					wy += 14.0
 
-	# Night stars (point 44 night keyframe; static field with slow parallax).
-	if _time_of_day > 0.75:
-		var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
-		for sp in _star_positions:
-			var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
-			var sy: float = float(sp.y)
-			draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha))
+		# Night stars (point 44 night keyframe; static field with slow parallax).
+		if _time_of_day > 0.75:
+			var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
+			for sp in _star_positions:
+				var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
+				var sy: float = float(sp.y)
+				draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha))
 
-	# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
-	# Reused RNG (no per-frame allocation).
-	_draw_rng.seed = 42 + int(_cloud_time * 2.0) % 1000
-	for _ in range(24):
-		var nx: float = float(_draw_rng.randi_range(0, int(sz.x)))
-		var ny: float = float(_draw_rng.randi_range(0, int(sz.y)))
-		var ns: float = float(_draw_rng.randi_range(2, 8))
-		draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
-
-	# --- Foreground ground silhouette (fastest parallax) ---
-	var ground_off: Vector2 = cam * 0.8
-	var ground_y: float = 696.0
-	# Point 74: sparse foreground grass/reed silhouettes at bottom edges.
-	# Short tufts at the far left/right edges only, poking just above the ground
-	# line; drawn before the ground slab so they never cover the play area.
-	var _sway: float = sin(_cloud_time * 1.7) * 3.0
-	for _gt in _grass_positions:
-		var _edge: bool = bool(_gt["edge"])
-		var _gx: float = float(_gt["x"])
-		var _gh: float = float(_gt["h"])
-		var _glean: float = _sway
-		draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean, ground_y - _gh), NVConfig.COLORS.ink, 2.0)
-		draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean * 0.5, ground_y - _gh * 0.6), NVConfig.COLORS.sunset_deep, 1.0)
-	var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
-	draw_rect(ground_rect, NVConfig.COLORS["ink"])
-	draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
-	# Point 52: fine ripple/grain detail texture on large surfaces, low alpha.
-	# Reused RNG (no per-frame allocation).
-	_draw_rng.seed = 1729 + int(_cloud_time * 2.0) % 1000
-	for _ in range(16):
-		var rx: float = float(_draw_rng.randi_range(0, int(sz.x)))
-		var ry: float = ground_y + float(_draw_rng.randi_range(0, 24))
-		var rs: float = float(_draw_rng.randi_range(1, 3))
-		draw_rect(Rect2(rx, ry, rs, rs), Color(NVConfig.COLORS["ink"], 0.05))
-	# Rooftop detail on ground
-	var gw: float = 60.0
-	var gx: float = fposmod(ground_off.x, gw)
-	while gx < sz.x:
-		draw_line(Vector2(gx, ground_y), Vector2(gx + gw * 0.5, ground_y - 10.0), NVConfig.COLORS["sunset_deep"], 2.0)
-		draw_line(Vector2(gx + gw * 0.5, ground_y - 10.0), Vector2(gx + gw, ground_y), NVConfig.COLORS["sunset_deep"], 2.0)
-		gx += gw
-
-	# Point 66: bounced-light tint — warm glow near the ground (undersides), cool sky above.
-	var bounce_h: float = 34.0
-	var bounce_rect: Rect2 = Rect2(0.0, ground_y - bounce_h, sz.x, bounce_h)
-	draw_rect(bounce_rect, Color(NVConfig.COLORS["sunset_gold"], 0.06))
-
-	var shake_offset: Vector2 = Vector2.ZERO
-	if shake > 0.0:
-		shake_offset = Vector2(randf_range(-shake, shake), randf_range(-shake, shake))
-
-	# Apply camera offset to all world-space drawing below.
-	var co: Vector2 = cam + shake_offset
-	var c: Color = NVConfig.COLORS["cyan"]
-
-	# Aim preview while dragging (14 ballistic dots).
-	if dragging and state == GameState.PLAYING:
-		var dist: float = drag_start.distance_to(drag_end)
-		var dir: Vector2 = drag_start - drag_end
-		if dir.length() > 0.0:
-			dir = dir.normalized()
-		var power: float = clamp(dist, PHYSICS.min_pull, PHYSICS.max_pull) / PHYSICS.max_pull * PHYSICS.max_launch * launch_power_mult
-		var vel: Vector2 = dir * power
-		var p: Vector2 = center + (pull_anchor + co - center) * zoom
-		var v: Vector2 = vel
-		var g: Vector2 = Vector2(0.0, PHYSICS.gravity * gravity_mult)
-		var pulse_time: float = Time.get_ticks_msec() / 1000.0
-		# Breath: color shifts cyan->gold as pull nears max power.
-		var pull_frac: float = clamp(dist / PHYSICS.max_pull, 0.0, 1.0)
-		var dot_c: Color = NVConfig.COLORS["cyan"].lerp(NVConfig.COLORS["gold"], pull_frac)
-		for i in range(14):
-			p = p + v * 0.1
-			v = v + g * 0.1 * (1.0 - 0.12 * 0.1)
-			var pulse: float = 0.7 + 0.3 * sin(pulse_time * 8.0 + float(i) * 0.5)
-			var dot_size: float = 2.5 * zoom * pulse
-			if save.larger_aim_dots:
-				dot_size *= 1.7
-			var dot_alpha: float = 0.5 + 0.5 * pulse
-			draw_circle(center + (p - center) * zoom, dot_size, Color(dot_c.r, dot_c.g, dot_c.b, dot_alpha * 0.75))
-		draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)
-		draw_circle(center + (pull_anchor + co - center) * zoom, 6.0 * zoom, c)
-		draw_circle(center + (drag_end + co - center) * zoom, 5.0 * zoom, Color(c.r, c.g, c.b, 0.5))
-
-	# Rest position marker (always visible when not launched).
-	if not is_launched and state == GameState.PLAYING:
-		var rp: Vector2 = center + (last_rest_pos + co - center) * zoom
-		draw_rect(Rect2(rp - Vector2(12, 12) * zoom, Vector2(24, 24) * zoom), NVConfig.COLORS["dim"], false, 2.0 * zoom)
-		draw_circle(center + (last_rest_pos + co - center) * zoom, 4.0 * zoom, NVConfig.COLORS["cyan"])
-
-	# Slingshot anchor visual (first flick anchor).
-	if state == GameState.PLAYING:
-		draw_circle(center + (_room_slingshot + co - center) * zoom, 10.0 * zoom, NVConfig.COLORS["cyan"])
-		draw_circle(center + (_room_slingshot + co - center) * zoom, 6.0 * zoom, NVConfig.COLORS["white"])
-
-	# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
-	if is_launched:
-		var doll_pos: Vector2 = ragdoll.get_center()
-		var shadow_screen: Vector2 = center + (doll_pos + co - center) * zoom
-		var height_above_ground: float = 696.0 - doll_pos.y
-		var shadow_scale: float = clampf(height_above_ground / 400.0, 0.25, 1.0)
-		var shadow_alpha: float = 0.40 * shadow_scale
-		draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha))
-		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha * 0.35))
-		# Point 56: soft long shadow cast opposite the sun (consistent direction).
-		var sun_dir: Vector2 = Vector2(1.0, -0.5).normalized()
-		var cast: Vector2 = -sun_dir * 120.0 * shadow_scale
-		var sh_alpha: float = shadow_alpha * 0.5
-		for s in range(4):
-			var f: float = float(s) / 3.0
-			var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
-			draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
-
-	# Ghost of best endless run (point 46): faint dotted trace of the best path.
-	if save.ghost_enabled and _ghost_path.size() > 0 and state == GameState.PLAYING:
-		var gco: Vector2 = cam + shake_offset
-		var gcol: Color = NVConfig.COLORS["cyan"]
-		gcol.a = 0.40
-		for i in range(0, _ghost_path.size(), 6):
-			var gp: Vector2 = center + (_ghost_path[i] + gco - center) * zoom
-			draw_circle(gp, 2.0 * zoom, gcol)
-
-	# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
-
-	# Exit edge arrow: point toward the portal when it's off-screen (point 35).
-	if state == GameState.PLAYING and not exit_reached_this_room:
-		var screen_size: Vector2 = get_viewport_rect().size
-		var screen_center: Vector2 = screen_size * 0.5
-		var exit_screen: Vector2 = screen_center + (_room_exit + co - screen_center) * zoom
-		var margin: float = 24.0
-		var off_screen: bool = exit_screen.x < margin or exit_screen.x > screen_size.x - margin or exit_screen.y < margin or exit_screen.y > screen_size.y - margin
-		if off_screen:
-			var dir: Vector2 = (exit_screen - screen_center).normalized()
-			var edge: Vector2 = screen_center
-			if dir.x > 0:
-				edge.x = screen_size.x - margin
-			elif dir.x < 0:
-				edge.x = margin
-			if dir.y > 0:
-				edge.y = screen_size.y - margin
-			elif dir.y < 0:
-				edge.y = margin
-			var perp: Vector2 = Vector2(-dir.y, dir.x)
-			var head: Color = NVConfig.COLORS["gold"]
-			var ink: Color = NVConfig.COLORS["ink"]
-			# Arrow shaft + head (chevron), ink-outlined for painterly readability.
-			draw_line(edge - dir * 14.0, edge + dir * 14.0, head, 3.0)
-			draw_line(edge + dir * 14.0, edge + dir * 6.0 + perp * 9.0, head, 3.0)
-			draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
-			draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
-			draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
-
-	# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
-	draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
-	# Point 71: animated film grain over the colour grade (toggleable in settings, persisted via save.film_grain).
-	if save.film_grain:
+		# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
 		# Reused RNG (no per-frame allocation).
-		_draw_rng.seed = 7 + int(_cloud_time * 30.0) % 1000
-		var grain_alpha: float = 0.035
-		for _ in range(40):
-			var gx: float = float(_draw_rng.randi_range(0, int(sz.x)))
-			var gy: float = float(_draw_rng.randi_range(0, int(sz.y)))
-			var gw2: float = float(_draw_rng.randi_range(1, 3))
-			draw_rect(Rect2(gx, gy, gw2, gw2), Color(NVConfig.COLORS["ink"], grain_alpha))
+		_draw_rng.seed = 42 + int(_cloud_time * 2.0) % 1000
+		for _ in range(24):
+			var nx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+			var ny: float = float(_draw_rng.randi_range(0, int(sz.y)))
+			var ns: float = float(_draw_rng.randi_range(2, 8))
+			draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
+
+		# --- Foreground ground silhouette (fastest parallax) ---
+		var ground_off: Vector2 = cam * 0.8
+		var ground_y: float = 696.0
+		# Point 74: sparse foreground grass/reed silhouettes at bottom edges.
+		# Short tufts at the far left/right edges only, poking just above the ground
+		# line; drawn before the ground slab so they never cover the play area.
+		var _sway: float = sin(_cloud_time * 1.7) * 3.0
+		for _gt in _grass_positions:
+			var _edge: bool = bool(_gt["edge"])
+			var _gx: float = float(_gt["x"])
+			var _gh: float = float(_gt["h"])
+			var _glean: float = _sway
+			draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean, ground_y - _gh), NVConfig.COLORS.ink, 2.0)
+			draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean * 0.5, ground_y - _gh * 0.6), NVConfig.COLORS.sunset_deep, 1.0)
+		var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
+		draw_rect(ground_rect, NVConfig.COLORS["ink"])
+		draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
+		# Point 52: fine ripple/grain detail texture on large surfaces, low alpha.
+		# Reused RNG (no per-frame allocation).
+		_draw_rng.seed = 1729 + int(_cloud_time * 2.0) % 1000
+		for _ in range(16):
+			var rx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+			var ry: float = ground_y + float(_draw_rng.randi_range(0, 24))
+			var rs: float = float(_draw_rng.randi_range(1, 3))
+			draw_rect(Rect2(rx, ry, rs, rs), Color(NVConfig.COLORS["ink"], 0.05))
+		# Rooftop detail on ground
+		var gw: float = 60.0
+		var gx: float = fposmod(ground_off.x, gw)
+		while gx < sz.x:
+			draw_line(Vector2(gx, ground_y), Vector2(gx + gw * 0.5, ground_y - 10.0), NVConfig.COLORS["sunset_deep"], 2.0)
+			draw_line(Vector2(gx + gw * 0.5, ground_y - 10.0), Vector2(gx + gw, ground_y), NVConfig.COLORS["sunset_deep"], 2.0)
+			gx += gw
+
+		# Point 66: bounced-light tint — warm glow near the ground (undersides), cool sky above.
+		var bounce_h: float = 34.0
+		var bounce_rect: Rect2 = Rect2(0.0, ground_y - bounce_h, sz.x, bounce_h)
+		draw_rect(bounce_rect, Color(NVConfig.COLORS["sunset_gold"], 0.06))
+
+		var shake_offset: Vector2 = Vector2.ZERO
+		if shake > 0.0:
+			shake_offset = Vector2(randf_range(-shake, shake), randf_range(-shake, shake))
+
+		# Apply camera offset to all world-space drawing below.
+		var co: Vector2 = cam + shake_offset
+		var c: Color = NVConfig.COLORS["cyan"]
+
+		# Aim preview while dragging (14 ballistic dots).
+		if dragging and state == GameState.PLAYING:
+			var dist: float = drag_start.distance_to(drag_end)
+			var dir: Vector2 = drag_start - drag_end
+			if dir.length() > 0.0:
+				dir = dir.normalized()
+			var power: float = clamp(dist, PHYSICS.min_pull, PHYSICS.max_pull) / PHYSICS.max_pull * PHYSICS.max_launch * launch_power_mult
+			var vel: Vector2 = dir * power
+			var p: Vector2 = center + (pull_anchor + co - center) * zoom
+			var v: Vector2 = vel
+			var g: Vector2 = Vector2(0.0, PHYSICS.gravity * gravity_mult)
+			var pulse_time: float = Time.get_ticks_msec() / 1000.0
+			# Breath: color shifts cyan->gold as pull nears max power.
+			var pull_frac: float = clamp(dist / PHYSICS.max_pull, 0.0, 1.0)
+			var dot_c: Color = NVConfig.COLORS["cyan"].lerp(NVConfig.COLORS["gold"], pull_frac)
+			for i in range(14):
+				p = p + v * 0.1
+				v = v + g * 0.1 * (1.0 - 0.12 * 0.1)
+				var pulse: float = 0.7 + 0.3 * sin(pulse_time * 8.0 + float(i) * 0.5)
+				var dot_size: float = 2.5 * zoom * pulse
+				if save.larger_aim_dots:
+					dot_size *= 1.7
+				var dot_alpha: float = 0.5 + 0.5 * pulse
+				draw_circle(center + (p - center) * zoom, dot_size, Color(dot_c.r, dot_c.g, dot_c.b, dot_alpha * 0.75))
+			draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)
+			draw_circle(center + (pull_anchor + co - center) * zoom, 6.0 * zoom, c)
+			draw_circle(center + (drag_end + co - center) * zoom, 5.0 * zoom, Color(c.r, c.g, c.b, 0.5))
+
+		# Rest position marker (always visible when not launched).
+		if not is_launched and state == GameState.PLAYING:
+			var rp: Vector2 = center + (last_rest_pos + co - center) * zoom
+			draw_rect(Rect2(rp - Vector2(12, 12) * zoom, Vector2(24, 24) * zoom), NVConfig.COLORS["dim"], false, 2.0 * zoom)
+			draw_circle(center + (last_rest_pos + co - center) * zoom, 4.0 * zoom, NVConfig.COLORS["cyan"])
+
+		# Slingshot anchor visual (first flick anchor).
+		if state == GameState.PLAYING:
+			draw_circle(center + (_room_slingshot + co - center) * zoom, 10.0 * zoom, NVConfig.COLORS["cyan"])
+			draw_circle(center + (_room_slingshot + co - center) * zoom, 6.0 * zoom, NVConfig.COLORS["white"])
+
+		# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
+		if is_launched:
+			var doll_pos: Vector2 = ragdoll.get_center()
+			var shadow_screen: Vector2 = center + (doll_pos + co - center) * zoom
+			var height_above_ground: float = 696.0 - doll_pos.y
+			var shadow_scale: float = clampf(height_above_ground / 400.0, 0.25, 1.0)
+			var shadow_alpha: float = 0.40 * shadow_scale
+			draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha))
+			draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha * 0.35))
+			# Point 56: soft long shadow cast opposite the sun (consistent direction).
+			var sun_dir: Vector2 = Vector2(1.0, -0.5).normalized()
+			var cast: Vector2 = -sun_dir * 120.0 * shadow_scale
+			var sh_alpha: float = shadow_alpha * 0.5
+			for s in range(4):
+				var f: float = float(s) / 3.0
+				var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
+				draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
+
+		# Ghost of best endless run (point 46): faint dotted trace of the best path.
+		if save.ghost_enabled and _ghost_path.size() > 0 and state == GameState.PLAYING:
+			var gco: Vector2 = cam + shake_offset
+			var gcol: Color = NVConfig.COLORS["cyan"]
+			gcol.a = 0.40
+			for i in range(0, _ghost_path.size(), 6):
+				var gp: Vector2 = center + (_ghost_path[i] + gco - center) * zoom
+				draw_circle(gp, 2.0 * zoom, gcol)
+
+		# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
+
+		# Exit edge arrow: point toward the portal when it's off-screen (point 35).
+		if state == GameState.PLAYING and not exit_reached_this_room:
+			var screen_size: Vector2 = get_viewport_rect().size
+			var screen_center: Vector2 = screen_size * 0.5
+			var exit_screen: Vector2 = screen_center + (_room_exit + co - screen_center) * zoom
+			var margin: float = 24.0
+			var off_screen: bool = exit_screen.x < margin or exit_screen.x > screen_size.x - margin or exit_screen.y < margin or exit_screen.y > screen_size.y - margin
+			if off_screen:
+				var dir: Vector2 = (exit_screen - screen_center).normalized()
+				var edge: Vector2 = screen_center
+				if dir.x > 0:
+					edge.x = screen_size.x - margin
+				elif dir.x < 0:
+					edge.x = margin
+				if dir.y > 0:
+					edge.y = screen_size.y - margin
+				elif dir.y < 0:
+					edge.y = margin
+				var perp: Vector2 = Vector2(-dir.y, dir.x)
+				var head: Color = NVConfig.COLORS["gold"]
+				var ink: Color = NVConfig.COLORS["ink"]
+				# Arrow shaft + head (chevron), ink-outlined for painterly readability.
+				draw_line(edge - dir * 14.0, edge + dir * 14.0, head, 3.0)
+				draw_line(edge + dir * 14.0, edge + dir * 6.0 + perp * 9.0, head, 3.0)
+				draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
+				draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
+				draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
+
+		# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
+		draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
+		# Point 71: animated film grain over the colour grade (toggleable in settings, persisted via save.film_grain).
+		if save.film_grain:
+			# Reused RNG (no per-frame allocation).
+			_draw_rng.seed = 7 + int(_cloud_time * 30.0) % 1000
+			var grain_alpha: float = 0.035
+			for _ in range(40):
+				var gx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+				var gy: float = float(_draw_rng.randi_range(0, int(sz.y)))
+				var gw2: float = float(_draw_rng.randi_range(1, 3))
+				draw_rect(Rect2(gx, gy, gw2, gw2), Color(NVConfig.COLORS["ink"], grain_alpha))
