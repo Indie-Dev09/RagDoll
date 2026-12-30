@@ -19,6 +19,7 @@ var _music_stream: AudioStreamWAV = null
 var _music_playing: bool = false
 var _music_intensity: float = 0.5
 var _muted: bool = false
+var _wind_player: AudioStreamPlayer2D = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 func _ready() -> void:
@@ -32,6 +33,11 @@ func _make_pool() -> void:
 		var pl: AudioStreamPlayer2D = AudioStreamPlayer2D.new()
 		add_child(pl)
 		_players.append(pl)
+	# Dedicated looped player for the wind-rush ambience during flight.
+	var wind: AudioStreamPlayer2D = AudioStreamPlayer2D.new()
+	wind.loop = true
+	add_child(wind)
+	_wind_player = wind
 
 func _next_player() -> AudioStreamPlayer2D:
 	_player_idx = (_player_idx + 1) % POOL_SIZE
@@ -106,6 +112,8 @@ func set_muted(muted: bool) -> void:
 	_muted = bool(muted)
 	if _muted and _music_playing:
 		set_music_playing(false)
+	if _muted and _wind_player != null:
+		_wind_player.stop()
 
 func is_muted() -> bool:
 	return _muted
@@ -129,6 +137,24 @@ func set_music_intensity(intensity: float) -> void:
 	if _music_player != null:
 		_music_player.pitch_scale = 1.0 + _music_intensity * 0.05
 		_music_player.volume_db = -14.0 + _music_intensity * 6.0
+
+# Wind-rush ambience: breathe during flight, pitch and volume climb with speed.
+func wind_rush(active: bool, speed: float) -> void:
+	if _wind_player == null:
+		return
+	if _muted:
+		_wind_player.stop()
+		return
+	var s: float = clampf(speed, 0.0, 1200.0)
+	if active:
+		if _wind_player.stream != _streams.get("wind_rush"):
+			_wind_player.stream = _streams.get("wind_rush")
+		_wind_player.pitch_scale = clampf(0.7 + s / 1500.0, 0.5, 1.6)
+		_wind_player.volume_db = clampf(-26.0 + s / 70.0, -30.0, -8.0)
+		if not _wind_player.playing:
+			_wind_player.play()
+	else:
+		_wind_player.stop()
 
 func _build_streams() -> void:
 	_streams = {}
@@ -220,6 +246,11 @@ func _build_streams() -> void:
 	)
 	_streams["helmet"] = _stream(MIX_RATE, 0.12, func(t):
 		return (_sin(t, 600.0) + _rng.randf_range(-0.4, 0.4)) * _env(t, 0.12, 45.0)
+	)
+	# Wind-rush ambience: breathy noise loop, pitched up with speed.
+	_streams["wind_rush"] = _stream(MIX_RATE, 1.0, func(t):
+		var n: float = _rng.randf_range(-1.0, 1.0)
+		return (n * 0.30 + _sin(t, 90.0) * 0.06)
 	)
 
 func _build_music() -> void:

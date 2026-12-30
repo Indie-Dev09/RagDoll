@@ -390,6 +390,7 @@ func _physics_process(delta: float) -> void:
 		if is_launched and not settled:
 			flight_timer += delta
 			var speed: float = ragdoll.get_velocity().length()
+			audio.wind_rush(true, speed)
 			if speed < PHYSICS.settle_speed:
 				settle_timer += delta
 			else:
@@ -398,6 +399,8 @@ func _physics_process(delta: float) -> void:
 				_on_settled()
 			elif ragdoll.get_center().y > 760.0:
 				_on_hazard_danger("pit", ragdoll.get_center())
+			else:
+				audio.wind_rush(false, 0.0)
 
 		run_time += delta
 		_update_hud()
@@ -501,7 +504,7 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	if speed >= 200.0:
 		hitstop_until = now + clampf(speed / 2000.0, 0.03, 0.06)
 	_add_shake(4.0)
-	audio.play(_hazard_sound(other_kind), pitch=clampf(speed / 300.0, 0.7, 1.5))
+	audio.play(_hazard_sound(other_kind), pitch=clampf(speed / 300.0 + float(style_chain) * 0.08, 0.7, 2.0))
 
 	if style_chain >= 4:
 		_unlock("style_4")
