@@ -100,6 +100,11 @@ var _cloud_time: float = 0.0
 var _bird_time: float = 0.0
 var _time_of_day: float = 0.0   # 0.0 = golden hour, 1.0 = deep dusk
 var _ambient_timer: float = 0.0 # ambient particle emitter timer
+var _input_buffer: float = 0.0        # buffered release/restart intent (~0.1 s)
+var _buffered_restart: bool = false
+var _coyote_until: float = 0.0        # grace after settling to still re-aim / nudge
+var _run_start_time: float = 0.0      # first-10-seconds hook clock
+var _first_10s_hook_done: bool = false
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -200,6 +205,8 @@ func _new_run(daily_run: bool) -> void:
 	interstitial_shown = false
 	rerolls_left = save.get_upgrade_level("reroll")
 	state = GameState.PLAYING
+	_run_start_time = Time.get_ticks_msec() / 1000.0
+	_first_10s_hook_done = false
 	_load_room(1)
 	ui.show_gameplay()
 	portal.gameplay_start()
@@ -297,6 +304,29 @@ func _try_launch() -> void:
 	var velocity: Vector2 = dir * power
 	velocity = velocity.clamped(PHYSICS.max_launch)
 
+	# Release-timing reward: full-power upward (sweet-angle) launch gains a small speed
+	# bonus, gold flash ring, and combo increment.
+	var pull_frac: float = clamp(dist / PHYSICS.max_pull, 0.0, 1.0)
+	if pull_frac > 0.9 and dir.y < -0.3:
+		velocity = velocity * 1.10
+		velocity = velocity.clamped(PHYSICS.max_launch * 1.15)
+		fx_layer.ring(pull_anchor, 40.0, NVConfig.COLORS.gold, 0.2, 4.0)
+		style_chain = clamp(style_chain + 1, 0, 8)
+		style_timer = 0.0
+		_update_hud()
+
+	# First-10-seconds hook: opening room guarantees a huge launch + coin arc + confetti.
+	if not _first_10s_hook_done and current_room == 1:
+		var _elapsed: float = Time.get_ticks_msec() / 1000.0 - _run_start_time
+		if _elapsed < 10.0:
+			_first_10s_hook_done = true
+			velocity = velocity * 1.25
+			velocity = velocity.clamped(PHYSICS.max_launch * 1.3)
+			for i in range(8):
+				var _cpos: Vector2 = pull_anchor + dir * (40.0 + float(i) * 22.0)
+				fx_layer.ring(_cpos, 12.0, NVConfig.COLORS.gold, 0.3, 2.0)
+			fx_layer.confetti_burst(pull_anchor, 20, 300.0, 1.0, NVConfig.COLORS.gold)
+
 	ragdoll.launch(velocity)
 	is_launched = true
 	settled = false
@@ -337,6 +367,8 @@ func _on_settled() -> void:
 	settled = true
 	is_launched = false
 	ragdoll.freeze_at_rest()
+	# Coyote grace: brief window after landing to still re-aim / nudge.
+	_coyote_until = Time.get_ticks_msec() / 1000.0 + 0.15
 	# Dust puff on landing, bigger for harder hits.
 	var _land_speed: float = ragdoll.get_velocity().length()
 	if _land_speed > 120.0:
@@ -427,6 +459,8 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		fx_layer.burst(pos, NVConfig.COLORS.gold, 6)
 
 	_update_hud()
+	# Preserve most of the velocity through bounces — harder hits retain more.
+	ragdoll.retain_momentum(clampf(0.70 + speed / 1400.0, 0.60, 0.90))
 
 func _on_hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node) -> void:
 	if state != GameState.PLAYING:

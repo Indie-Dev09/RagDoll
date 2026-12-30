@@ -41,6 +41,8 @@ const STRETCH_SPEED_FLOOR: float = 150.0
 const STRETCH_MAX_AXIS: float = 1.25
 const LANDING_SPEED_FLOOR: float = 200.0
 const LANDING_SPEED_CEIL: float = 40.0
+const AIR_CONTROL: float = 45.0     # pixels/s^2, small mid-air curve that keeps momentum
+const MOMENTUM_RETAIN: float = 0.92 # fraction of speed kept on each significant bounce
 
 const COLOR_WHITE: Color = Color(1.0, 1.0, 1.0, 1.0)
 const COLOR_PUPIL: Color = Color(0.18, 0.20, 0.28, 1.0)
@@ -272,6 +274,15 @@ func add_pull_power(v: float) -> void:
 func clear_pull() -> void:
 	_pull_power = 0.0
 
+# Momentum preservation: keep most speed on each significant bounce so good angles
+# carry through and the doll never hard-stops except on death surfaces.
+func retain_momentum(factor: float) -> void:
+	if torso == null:
+		return
+	for b in _bodies:
+		if not b.freeze:
+			b.linear_velocity = b.linear_velocity * factor
+
 func flash(color: Color, time: float = 0.12) -> void:
 	# Brief tint applied to the drawing until the timer expires.
 	_flash_color = color
@@ -297,6 +308,18 @@ func _physics_process(delta: float) -> void:
 	for b in _bodies:
 		if not b.freeze:
 			b.linear_velocity += gravity_step
+	# Air control: small mid-air influence curves flight, keeps momentum.
+	if _live:
+		var accel: Vector2 = Vector2.ZERO
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+			accel.x += 1.0
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+			accel.x -= 1.0
+		if accel.length() > 0.0:
+			var a: Vector2 = accel.normalized() * AIR_CONTROL * delta
+			for b in _bodies:
+				if not b.freeze:
+					b.linear_velocity = b.linear_velocity + a
 
 	var speed: float = torso.linear_velocity.length()
 
@@ -316,7 +339,9 @@ func _physics_process(delta: float) -> void:
 	_perp = lerp(_perp, target_perp, delta * 8.0)
 
 	if _prev_speed > LANDING_SPEED_FLOOR and speed < LANDING_SPEED_CEIL and _squash_timer <= 0.0:
-		_squash_timer = 0.10
+		# Landing forgiveness: glancing (softer) landings squash less; head-on squash more.
+		var landing_soft: float = clampf(speed / LANDING_SPEED_FLOOR, 0.35, 1.0)
+		_squash_timer = 0.10 * landing_soft
 	_prev_speed = speed
 
 	# Scarf trail: record neck position each frame into the circular buffer.
