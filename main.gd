@@ -437,6 +437,18 @@ func _on_settled() -> void:
 		fx_layer.damage_number(ragdoll.get_center(), _bank, NVConfig.COLORS.gold, label="BANKED +%d" % [_bank])
 		ui.show_banner("COMBO BANKED", NVConfig.COLORS.gold, "Safe points", 1.8)
 
+		# Point 77: landing grade popup (Perfect/Good) with scale-pop text.
+		var _grade: String = ""
+		var _grade_c: Color = NVConfig.COLORS.text
+		if _land_speed < 60.0:
+			_grade = "PERFECT"
+			_grade_c = NVConfig.COLORS.cyan
+		elif _land_speed < 140.0:
+			_grade = "GOOD"
+			_grade_c = NVConfig.COLORS.gold
+		if _grade != "":
+			fx_layer.damage_number(ragdoll.get_center(), 0, _grade_c, true, label=_grade)
+
 	if flick_impacts >= 6:
 		_unlock("pinball")
 	best_flick_run = max(best_flick_run, flick_impacts)
@@ -521,6 +533,16 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	if style_chain >= 8:
 		_unlock("style_8")
 		fx_layer.confetti_burst(pos, 18, 280.0, 1.0, NVConfig.COLORS.gold)
+	if style_chain >= 4:
+		# Point 78: combo counter flame/glow tiers at streak milestones.
+		if style_chain == 4:
+			fx_layer.ring(pos, 34.0, NVConfig.COLORS.gold, 0.4, 3.0)
+			ui.show_banner("COMBO x4", NVConfig.COLORS.gold, "style up", 1.6)
+		elif style_chain == 8:
+			fx_layer.ring(pos, 44.0, NVConfig.COLORS.violet, 0.5, 4.0)
+			if not save.reduce_flash:   # point 81: dims strobes
+				fx_layer.screen_flash(NVConfig.COLORS.violet, 0.15, 0.15)
+			ui.show_banner("COMBO x8", NVConfig.COLORS.violet, "critical", 2.0)
 	if flick_impacts >= 6:
 		_unlock("pinball")
 
@@ -568,6 +590,12 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 	style_timer = 0.0                   # keep the chain alive
 	_near_miss_count += 1
 	fx_layer.ring(pos, 26.0, NVConfig.COLORS.cyan, 0.3)
+	# Point 76: near-miss whoosh streaks + tiny score popup.
+	var _nm_vel: Vector2 = ragdoll.get_velocity()
+	if _nm_vel.length_squared() < 0.01:
+		_nm_vel = Vector2(1.0, 0.0)
+	fx_layer.speed_lines(pos, _nm_vel, 5, 34.0, NVConfig.COLORS.cyan, 0.15)
+	fx_layer.damage_number(pos, int(SCORE.near_miss), NVConfig.COLORS.cyan, true, label="+%d" % [int(SCORE.near_miss)])
 	# Near-miss slow-mo (point 45): slow the hazard clock briefly for a cinematic dodge.
 	hazard_layer.time_scale(0.7)
 	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.45
@@ -580,6 +608,17 @@ func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 		score += int(SCORE.gem)
 	fx_layer.burst(pos, NVConfig.COLORS.gold, 5)
 	fx_layer.damage_number(pos, value, NVConfig.COLORS.gold, label="")
+	# Point 75: coin magnet sparkle trail + ring pulse on collect.
+	var _mag: int = save.get_upgrade_level("magnet")
+	if _mag > 0:
+		var _target: Vector2 = ragdoll.get_center()
+		var _mdir: Vector2 = (_target - pos)
+		if _mdir.length_squared() < 0.01:
+			_mdir = Vector2(1.0, 0.0)
+		_mdir = _mdir.normalized()
+		for _m in range(3 + _mag * 2):
+			fx_layer.trail(pos + _mdir * float(_m) * 12.0, NVConfig.COLORS.cyan, 1.5, 0.22)
+		fx_layer.ring(pos, 18.0 + float(_mag) * 6.0, NVConfig.COLORS.cyan, 0.2, 2.0)
 	audio.play("coin")
 	if coins_run >= 100:
 		_unlock("coin_100")
@@ -590,6 +629,11 @@ func _on_exit_reached() -> void:
 	if state != GameState.PLAYING or exit_reached_this_room:
 		return
 	exit_reached_this_room = true
+	# Point 80: goal banner confetti burst pooled, web-safe.
+	# Point 81: reduce-flash dims confetti/strobes.
+	if not save.reduce_flash:
+		fx_layer.confetti_burst(ragdoll.get_center(), 24, 300.0, 1.0, NVConfig.COLORS.gold)
+		fx_layer.confetti_burst(ragdoll.get_center(), 24, 340.0, 1.0, NVConfig.COLORS.cyan)
 	if settled:
 		_clear_room()
 	else:
@@ -1301,6 +1345,19 @@ func _draw() -> void:
 	# --- Foreground ground silhouette (fastest parallax) ---
 	var ground_off: Vector2 = cam * 0.8
 	var ground_y: float = 696.0
+	# Point 74: sparse foreground grass/reed silhouettes at bottom edges.
+	# Short tufts at the far left/right edges only, poking just above the ground
+	# line; drawn before the ground slab so they never cover the play area.
+	var _grass: RandomNumberGenerator = RandomNumberGenerator.new()
+	_grass.seed = run_seed * 131 + 777
+	var _sway: float = sin(_cloud_time * 1.7) * 3.0
+	for _g in range(12):
+		var _edge: bool = _grass.randf() < 0.5
+		var _gx: float = _edge ? _grass.randi_range(0, 70) : _grass.randi_range(1210, 1280)
+		var _gh: float = float(_grass.randi_range(6, 16))
+		var _glean: float = _sway + float(_g) * 0.5
+		draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean, ground_y - _gh), NVConfig.COLORS.ink, 2.0)
+		draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean * 0.5, ground_y - _gh * 0.6), NVConfig.COLORS.sunset_deep, 1.0)
 	var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
 	draw_rect(ground_rect, NVConfig.COLORS["ink"])
 	draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
