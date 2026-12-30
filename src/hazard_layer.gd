@@ -662,10 +662,15 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 		"wall", "floor":
 			var rect: Rect2 = Rect2(pos - size * 0.5, size)
 			draw_rect(rect, NVConfig.COLORS["slate"])
+			# Ink outline.
+			draw_rect(rect, NVConfig.COLORS["ink"], false, 2.0)
 			draw_line(rect.position, rect.position + Vector2(size.x, 0.0), NVConfig.COLORS["cyan"], 2.0)
 
 		"spikes":
 			_draw_spikes(pos, size, color, glow)
+			# Ink outline around spike base.
+			var _sp_half: Vector2 = size * 0.5
+			draw_line(pos + Vector2(-_sp_half.x, _sp_half.y), pos + Vector2(_sp_half.x, _sp_half.y), NVConfig.COLORS["ink"], 2.0)
 
 		"saw":
 			draw_line(h.a, h.b, NVConfig.COLORS["cyan"], 2.0)
@@ -673,6 +678,8 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			draw_circle(h.b, 3.0, NVConfig.COLORS["cyan"])
 			var r: float = size.x * 0.5
 			draw_circle(pos, r * 1.1, glow)
+			# Ink outline.
+			draw_circle(pos, r * 1.1, NVConfig.COLORS["ink"], false, 2.0)
 			var teeth: int = 10
 			var pts: PackedVector2Array = PackedVector2Array()
 			for i in range(teeth * 2):
@@ -685,6 +692,8 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 		"cannon":
 			var rect: Rect2 = Rect2(pos - size * 0.5, size)
 			draw_rect(rect, color)
+			# Ink outline.
+			draw_rect(rect, NVConfig.COLORS["ink"], false, 2.0)
 			var dir: Vector2 = h.dir
 			if dir.length() < 0.001:
 				dir = Vector2(1.0, 0.0)
@@ -717,10 +726,14 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 		"coin":
 			draw_circle(pos, COIN_RADIUS, NVConfig.COLORS["gold"])
 			draw_circle(pos, COIN_RADIUS * 0.5, NVConfig.COLORS["white"])
+			# Ink outline on coin.
+			draw_circle(pos, COIN_RADIUS + 1.0, NVConfig.COLORS["ink"], false, 1.5)
 
 		"gem":
 			draw_circle(pos, GEM_RADIUS, NVConfig.COLORS["cyan"])
 			draw_circle(pos, GEM_RADIUS * 0.5, NVConfig.COLORS["white"])
+			# Ink outline on gem.
+			draw_circle(pos, GEM_RADIUS + 1.0, NVConfig.COLORS["ink"], false, 1.5)
 
 		_:
 			draw_rect(Rect2(pos - size * 0.5, size), color)
@@ -772,6 +785,8 @@ func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: 
 	var block: Rect2 = Rect2(anchor.x - half.x, y, size.x, size.y)
 	draw_rect(block, color)
 	_draw_rect_outline(block, glow, 1.0)
+	# Ink outline.
+	_draw_rect_outline(block, NVConfig.COLORS["ink"], 2.0)
 
 
 func _draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
@@ -794,6 +809,9 @@ func _draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Co
 		draw_line(a, b, Color(color.r, color.g, color.b, 0.35), 8.0)
 	draw_circle(a, 4.0, color)
 	draw_circle(b, 4.0, color)
+	# Ink outline on laser endpoints.
+	draw_circle(a, 4.0, NVConfig.COLORS["ink"], false, 1.5)
+	draw_circle(b, 4.0, NVConfig.COLORS["ink"], false, 1.5)
 
 
 func _draw_dashed_line(from: Vector2, to: Vector2, color: Color, width: float) -> void:
@@ -816,6 +834,8 @@ func _draw_fan(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color)
 	var rect: Rect2 = Rect2(pos - size * 0.5, size)
 	draw_rect(rect, Color(color.r, color.g, color.b, 0.15))
 	_draw_rect_outline(rect, color, 2.0)
+	# Ink outline on fan.
+	_draw_rect_outline(rect, NVConfig.COLORS["ink"], 1.5)
 	var r: float = size.x * 0.5
 	for i in range(4):
 		var ang: float = float(i) * 0.5 * PI + t * 4.0
@@ -837,6 +857,8 @@ func _draw_spring(pos: Vector2, size: Vector2, t: float, color: Color, glow: Col
 	var rect: Rect2 = Rect2(pos - half, size)
 	draw_rect(rect, color)
 	_draw_rect_outline(rect, glow, 1.0)
+	# Ink outline on spring.
+	_draw_rect_outline(rect, NVConfig.COLORS["ink"], 1.5)
 	var coils: int = 6
 	for i in range(coils):
 		var yy: float = pos.y - half.y + float(i + 1) * size.y / float(coils + 1)
@@ -851,6 +873,8 @@ func _draw_pit(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
 	var glow_rect: Rect2 = Rect2(pos - size * 0.5 - Vector2(6.0, 6.0), size + Vector2(12.0, 12.0))
 	draw_rect(glow_rect, Color(color.r, color.g, color.b, 0.15 + 0.1 * pulse))
 	_draw_rect_outline(rect, color, 3.0)
+	# Ink outline on pit.
+	_draw_rect_outline(rect, NVConfig.COLORS["ink"], 2.0)
 
 
 func _draw_exit(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
@@ -859,7 +883,9 @@ func _draw_exit(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color
 	var outer: float = r * (0.9 + 0.2 * pulse)
 	var inner: float = r * 0.5
 	_draw_ring(pos, outer, NVConfig.COLORS["gold"], 3.0)
-	_draw_ring(pos, inner, NVConfig.COLORS["cyan"], 2.0)
+	# Ink outline on exit rings.
+	_draw_ring(pos, outer * 1.06, NVConfig.COLORS["ink"], 2.0)
+	_draw_ring(pos, inner * 0.94, NVConfig.COLORS["ink"], 2.0)
 	draw_circle(pos, r * 0.2, NVConfig.COLORS["white"])
 	var arrow: float = r * 0.7
 	draw_line(pos, pos + Vector2(0.0, -arrow), NVConfig.COLORS["gold"], 3.0)

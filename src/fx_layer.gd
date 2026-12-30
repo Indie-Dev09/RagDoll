@@ -18,12 +18,22 @@ const CAP_RINGS: int = 48
 const CAP_BOLTS: int = 24
 const CAP_AFTERIMAGES: int = 24
 const CAP_TRAILS: int = 240
+const CAP_SPEEDLINES: int = 100
+const CAP_CONFETTI: int = 160
 
 # --- Tuning ---
 const NUMBER_RISE_SPEED: float = 44.0   # pixels per second, upward
 const PARTICLE_DRAG: float = 5.0        # velocity decay per second
 const AFTERIMAGE_LIFE: float = 0.22     # seconds
 const OUTLINE_ALPHA: float = 0.9        # dark outline alpha for crit numbers
+const CONFETTI_GRAVITY: float = 420.0   # pixels per second squared
+const CONFETTI_DRAG: float = 2.0        # velocity decay per second
+
+# Palette shortcuts (mirrors NVConfig.COLORS; kept local so defaults stay constant).
+const COLOR_CYAN: Color = Color(0.21, 0.91, 1.0, 1.0)   # #35E8FF
+const COLOR_GOLD: Color = Color(1.0, 0.82, 0.29, 1.0)   # #FFD24A
+const COLOR_SLATE: Color = Color(0.16, 0.19, 0.30, 1.0) # #2A2F4A
+const COLOR_INK: Color = Color(0.06, 0.06, 0.10, 1.0)   # #0F0F1A
 
 var _font: Font
 
@@ -34,6 +44,8 @@ var _rings: Array[Dictionary] = []
 var _bolts: Array[Dictionary] = []
 var _afterimages: Array[Dictionary] = []
 var _trails: Array[Dictionary] = []
+var _speedlines: Array[Dictionary] = []
+var _confetti: Array[Dictionary] = []
 var _flashes: Array[Dictionary] = []
 
 func _ready() -> void:
@@ -49,6 +61,8 @@ func clear() -> void:
 	_bolts.clear()
 	_afterimages.clear()
 	_trails.clear()
+	_speedlines.clear()
+	_confetti.clear()
 	_flashes.clear()
 	queue_redraw()
 
@@ -160,6 +174,83 @@ func trail(pos: Vector2, color: Color, radius: float = 3.0, life: float = 0.3) -
 	}
 	_push(_trails, entry, CAP_TRAILS)
 
+# Speed lines: short streaks that trail behind the doll at high velocity.
+func speed_lines(pos: Vector2, dir: Vector2, count: int = 8, length: float = 40.0, color: Color = COLOR_CYAN, life: float = 0.12) -> void:
+	var d: Vector2 = dir
+	if d.length_squared() < 0.01:
+		d = Vector2(1.0, 0.0)
+	d = d.normalized()
+	var side: Vector2 = Vector2(-d.y, d.x)
+	for _ in range(count):
+		var t: float = randf()
+		var entry: Dictionary = {
+			"pos": pos - d * (16.0 + t * (length - 16.0)) + side * rand_range(-8.0, 8.0),
+			"dir": d,
+			"len": 10.0 + randf() * 22.0,
+			"color": color,
+			"age": 0.0,
+			"life": max(0.05, life * (0.7 + randf() * 0.6)),
+		}
+		_push(_speedlines, entry, CAP_SPEEDLINES)
+
+# Dust puff: muted particles that settle with gravity (landings, bounces).
+func dust_burst(pos: Vector2, color: Color = COLOR_SLATE, count: int = 10, speed: float = 110.0, life: float = 0.6) -> void:
+	for _ in range(count):
+		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, 1.0))
+		if dir.length_squared() < 0.01:
+			dir = Vector2(1.0, 0.0)
+		dir = dir.normalized()
+		var entry: Dictionary = {
+			"pos": pos,
+			"vel": dir * speed * (0.5 + randf() * 0.9),
+			"color": color,
+			"size": 3.0 * (0.6 + randf() * 0.8),
+			"age": 0.0,
+			"life": max(0.3, life * (0.8 + randf() * 0.6)),
+			"gravity": true,
+			"drag_mult": 0.8,
+		}
+		_push(_particles, entry, CAP_PARTICLES)
+
+# Directional spark burst (hard impacts, springs, fan hits).
+func spark_burst(pos: Vector2, direction: Vector2, count: int = 8, speed: float = 320.0, life: float = 0.5, color: Color = COLOR_GOLD) -> void:
+	var d: Vector2 = direction
+	if d.length_squared() < 0.01:
+		d = Vector2(1.0, 0.0)
+	d = d.normalized()
+	for _ in range(count):
+		var spread: float = rand_range(-0.5, 0.5)
+		var dd: Vector2 = d.rotated(spread)
+		var entry: Dictionary = {
+			"pos": pos,
+			"vel": dd * speed * (0.7 + randf() * 0.6),
+			"color": color,
+			"size": 2.0 * (0.7 + randf() * 0.6),
+			"age": 0.0,
+			"life": max(0.2, life * (0.8 + randf() * 0.6)),
+			"drag_mult": 0.3,
+		}
+		_push(_particles, entry, CAP_PARTICLES)
+
+# Confetti burst: spinning rectangles with drift and gravity (room clears, chains).
+func confetti_burst(pos: Vector2, count: int = 16, speed: float = 260.0, life: float = 1.0, color: Color = COLOR_GOLD) -> void:
+	for _ in range(count):
+		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, -0.3))
+		if dir.length_squared() < 0.01:
+			dir = Vector2(0.0, -1.0)
+		dir = dir.normalized()
+		var entry: Dictionary = {
+			"pos": pos,
+			"vel": dir * speed * (0.6 + randf() * 0.8),
+			"rot": randf() * TAU,
+			"rot_vel": rand_range(-8.0, 8.0),
+			"color": color,
+			"size": 6.0 + randf() * 10.0,
+			"age": 0.0,
+			"life": max(0.4, life * (0.7 + randf() * 0.6)),
+		}
+		_push(_confetti, entry, CAP_CONFETTI)
+
 func screen_flash(color: Color, alpha: float = 0.2, life: float = 0.2) -> void:
 	var entry: Dictionary = {
 		"color": color,
@@ -185,9 +276,21 @@ func update(delta: float) -> void:
 		var pos: Vector2 = p["pos"]
 		var vel: Vector2 = p["vel"]
 		pos = pos + vel * delta
-		vel = vel * (1.0 - delta * PARTICLE_DRAG)
+		var drag: float = PARTICLE_DRAG * float(p.get("drag_mult", 1.0))
+		vel = vel * (1.0 - delta * drag)
+		if p.has("gravity"):
+			vel = vel + Vector2(0.0, 320.0) * delta
 		p["pos"] = pos
 		p["vel"] = vel
+
+	# --- speedlines (short streaks behind fast doll) ---
+	for i in range(_speedlines.size() - 1, -1, -1):
+		var sl: Dictionary = _speedlines[i]
+		sl["age"] = sl["age"] + delta
+		if sl["age"] / sl["life"] >= 1.0:
+			_speedlines.remove_at(i)
+			continue
+		alive = true
 
 	# --- numbers (rise, fade, random horizontal drift) ---
 	for i in range(_numbers.size() - 1, -1, -1):
@@ -219,6 +322,19 @@ func update(delta: float) -> void:
 			_afterimages.remove_at(i)
 			continue
 		alive = true
+
+	# --- confetti (spinning rectangles) ---
+	for i in range(_confetti.size() - 1, -1, -1):
+		var cf: Dictionary = _confetti[i]
+		cf["age"] = cf["age"] + delta
+		if cf["age"] / cf["life"] >= 1.0:
+			_confetti.remove_at(i)
+			continue
+		alive = true
+		cf["pos"] = cf["pos"] + cf["vel"] * delta
+		cf["vel"] = cf["vel"] * (1.0 - delta * CONFETTI_DRAG)
+		cf["vel"] = cf["vel"] + Vector2(0.0, CONFETTI_GRAVITY) * delta
+		cf["rot"] = cf["rot"] + cf["rot_vel"] * delta
 
 	# --- bolts ---
 	for i in range(_bolts.size() - 1, -1, -1):
@@ -262,6 +378,19 @@ func _draw() -> void:
 		c.a = c.a * (1.0 - t)
 		draw_circle(tr["pos"], tr["radius"] * (1.0 - t * 0.5), c)
 
+	# 1b. speedlines — short fading streaks behind the doll
+	for sl in _speedlines:
+		t = sl["age"] / sl["life"]
+		c = sl["color"]
+		c.a = c.a * (1.0 - t)
+		var sl_dir: Vector2 = sl["dir"]
+		var sl_len: float = sl["len"]
+		var sl_start: Vector2 = sl["pos"]
+		var sl_end: Vector2 = sl["pos"] + sl_dir * sl_len
+		draw_line(sl_start, sl_end, c, 2.0)
+		# motion blur: faint tail behind
+		draw_line(sl_start, sl_start - sl_dir * sl_len * 0.5, Color(c.r, c.g, c.b, c.a * 0.4), 1.0)
+
 	# 2. afterimages — fading disc plus direction arc
 	for im in _afterimages:
 		t = im["age"] / im["life"]
@@ -273,6 +402,29 @@ func _draw() -> void:
 		draw_line(im["pos"], tip, c, 2.0)
 		var ang: float = im["dir"].angle()
 		draw_circle_arc(im["pos"], r * 1.5, ang - 0.7, ang + 0.7, c, 2.0)
+
+	# 1c. confetti — spinning fading rectangles
+	for cf in _confetti:
+		t = cf["age"] / cf["life"]
+		c = cf["color"]
+		c.a = c.a * (1.0 - t)
+		var cf_size: float = cf["size"] * (1.0 - t * 0.5)
+		var cf_rot: float = cf["rot"]
+		var cf_half: float = cf_size * 0.5
+		var cf_pts: PackedVector2Array = PackedVector2Array([
+			Vector2(-cf_half, -cf_half).rotated(cf_rot),
+			Vector2(cf_half, -cf_half).rotated(cf_rot),
+			Vector2(cf_half, cf_half).rotated(cf_rot),
+			Vector2(-cf_half, cf_half).rotated(cf_rot),
+		])
+		var cf_center: Vector2 = cf["pos"]
+		var cf_draw_pts: PackedVector2Array = PackedVector2Array()
+		for cp in cf_pts:
+			cf_draw_pts.append(cf_center + cp)
+		# Close the polygon
+		cf_draw_pts.append(cf_draw_pts[0])
+		for seg in range(1, cf_draw_pts.size()):
+			draw_line(cf_draw_pts[seg - 1], cf_draw_pts[seg], c, 2.0)
 
 	# 3. rings — expanding arc, optional soft fill
 	for rn in _rings:

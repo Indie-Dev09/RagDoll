@@ -15,6 +15,13 @@ const COLORS: Dictionary = {
 	"dim": Color("#8A93B8"),
 	"slate": Color("#2A2F4A"),
 	"white": Color("#FFFFFF"),
+	# --- Sunset palette additions (deep indigo/violet shadows, warm orange-pink-gold light) ---
+	"sunset_deep": Color("#1A1A2E"),     # deep indigo shadow
+	"sunset_indigo": Color("#2E1A47"),   # deep violet shadow
+	"sunset_orange": Color("#FF8C42"),   # warm orange light
+	"sunset_pink": Color("#FF6B9D"),     # pink light
+	"sunset_gold": Color("#FFD700"),     # gold light
+	"ink": Color("#0F0F1A"),             # dark outline for ink-style edges
 }
 
 const RARITY_COLORS: Dictionary = {
@@ -228,8 +235,8 @@ const SCORE: Dictionary = {
 # --- Physics start values (PLAN.md §4; CONTRACT §config.gd) ---
 const PHYSICS: Dictionary = {
 	"gravity": 1100.0,
-	"linear_damp": 0.12,
-	"angular_damp": 0.6,
+	"linear_damp": 0.06,
+	"angular_damp": 0.45,
 	"max_pull": 170.0,
 	"min_pull": 28.0,
 	"max_launch": 1050.0,

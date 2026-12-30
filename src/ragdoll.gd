@@ -44,6 +44,8 @@ const LANDING_SPEED_CEIL: float = 40.0
 
 const COLOR_WHITE: Color = Color(1.0, 1.0, 1.0, 1.0)
 const COLOR_PUPIL: Color = Color(0.18, 0.20, 0.28, 1.0)
+const COLOR_RIM: Color = Color(1.0, 0.82, 0.45, 1.0)   # warm gold rim light (sun-facing edge)
+const COLOR_INK: Color = Color(0.06, 0.06, 0.10, 1.0)   # dark ink outline
 
 signal body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, other_kind: String)
 	# Emitted on significant contacts while the doll is live (speed >= 90 px/s).
@@ -347,7 +349,10 @@ func _draw() -> void:
 		var prev: Vector2 = _draw_pt(to_local(_scarf[oldest]), center)
 		for i in range(1, count):
 			var cur: Vector2 = _draw_pt(to_local(_scarf[(oldest + i) % 14]), center)
-			draw_line(prev, cur, c_scarf, 5.0, true)
+			# Taper: widest at neck (newest), narrow at tail (oldest).
+			var taper: float = float(i - 1) / float(max(count - 1, 1))
+			var sw: float = lerp(2.0, 5.0, taper)
+			draw_line(prev, cur, c_scarf, sw, true)
 			prev = cur
 
 	var vy: Vector2 = Vector2(0.0, 1.0).rotated(torso.global_rotation)
@@ -361,10 +366,19 @@ func _draw() -> void:
 	var r: float = TORSO_RADIUS * _perp
 	var a: Vector2 = _draw_pt(torso.global_position + vy * half, center)
 	var b: Vector2 = _draw_pt(torso.global_position - vy * half, center)
+	# Ink outline.
+	draw_line(a, b, COLOR_INK, r * 2.0 + 4.0, true)
+	draw_circle(a, r + 2.0, COLOR_INK)
+	draw_circle(b, r + 2.0, COLOR_INK)
+	# Body fill.
 	draw_line(a, b, c_body, r * 2.0, true)
 	draw_circle(a, r, c_body)
 	draw_circle(b, r, c_body)
-	draw_line(a, b, COLOR_WHITE, 2.0, true)  # white core line
+	# Rim light on sun-facing edge (top-right).
+	var rim_off: Vector2 = Vector2(1.5, -1.5)
+	draw_line(a + rim_off, b + rim_off, COLOR_RIM, r * 0.6, true)
+	# White core line.
+	draw_line(a, b, COLOR_WHITE, 2.0, true)
 
 	# Arms.
 	_draw_limb(arm_l, c_body, c_accent, ARM_LENGTH, center)
@@ -375,7 +389,12 @@ func _draw() -> void:
 	var hr: float = head.global_rotation
 	var e1: Vector2 = Vector2(-6.0 * _facing, -10.0).rotated(hr)
 	var e2: Vector2 = Vector2(6.0 * _facing, -10.0).rotated(hr)
+	# Ink outline.
+	draw_circle(hpos, HEAD_RADIUS + 2.0, COLOR_INK)
+	# Body fill.
 	draw_circle(hpos, HEAD_RADIUS, c_body)
+	# Rim light on sun-facing edge.
+	draw_circle(hpos + Vector2(1.5, -1.5), HEAD_RADIUS * 0.7, COLOR_RIM)
 	draw_circle(hpos + e1, 3.0, COLOR_WHITE)
 	draw_circle(hpos + e2, 3.0, COLOR_WHITE)
 	draw_circle(hpos + e1, 1.25, COLOR_PUPIL)
@@ -388,10 +407,19 @@ func _draw_limb(body: RigidBody2D, body_color: Color, accent_color: Color, lengt
 	var r: float = LIMB_RADIUS
 	var p1: Vector2 = _draw_pt(body.global_position + vy * half, center)  # hand / foot
 	var p2: Vector2 = _draw_pt(body.global_position - vy * half, center)  # joint
+	# Ink outline.
+	draw_line(p1, p2, COLOR_INK, r * 2.0 + 4.0, true)
+	draw_circle(p1, r + 2.0, COLOR_INK)
+	draw_circle(p2, r + 2.0, COLOR_INK)
+	# Body fill.
 	draw_line(p1, p2, body_color, r * 2.0, true)
 	draw_circle(p1, r, body_color)
 	draw_circle(p2, r, body_color)
-	draw_line(p1, p2, COLOR_WHITE, 2.0, true)  # white core line
+	# Rim light on sun-facing edge.
+	var rim_off: Vector2 = Vector2(1.5, -1.5)
+	draw_line(p1 + rim_off, p2 + rim_off, COLOR_RIM, r * 0.6, true)
+	# White core line.
+	draw_line(p1, p2, COLOR_WHITE, 2.0, true)
 	draw_circle(p1, 6.0, accent_color)  # accent on hands / feet
 
 func _draw_pt(world: Vector2, center: Vector2) -> Vector2:

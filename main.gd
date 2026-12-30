@@ -93,6 +93,13 @@ var hitstop_until: float = 0.0
 var shake: float = 0.0
 var interstitial_shown: bool = false
 
+# Camera / juice (sunset painterly look)
+var _camera_offset: Vector2 = Vector2.ZERO
+var _camera_zoom: float = 1.0
+var _cloud_time: float = 0.0
+var _bird_time: float = 0.0
+var _time_of_day: float = 0.0   # 0.0 = golden hour, 1.0 = deep dusk
+
 # Screen flow
 var wipeout_reason: String = ""
 var _draft_choices: Array = []
@@ -215,6 +222,8 @@ func _load_room(index: int) -> void:
 
 	hazard_layer.load_room(room)
 	hazard_layer.reset_near_miss()
+	# Time of day drifts toward dusk as rooms progress.
+	_time_of_day = clampf(float(current_room - 1) / 12.0, 0.0, 0.85)
 
 	last_rest_pos = room.rest
 	ragdoll.place(room.rest)
@@ -327,6 +336,10 @@ func _on_settled() -> void:
 	settled = true
 	is_launched = false
 	ragdoll.freeze_at_rest()
+	# Dust puff on landing, bigger for harder hits.
+	var _land_speed: float = ragdoll.get_velocity().length()
+	if _land_speed > 120.0:
+		fx_layer.dust_burst(ragdoll.get_center(), NVConfig.COLORS.slate, 8, 90.0, 0.5)
 
 	if flick_impacts >= 6:
 		_unlock("pinball")
@@ -391,8 +404,10 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 
 	if style_chain >= 4:
 		_unlock("style_4")
+		fx_layer.confetti_burst(pos, 10, 220.0, 0.8, NVConfig.COLORS.gold)
 	if style_chain >= 8:
 		_unlock("style_8")
+		fx_layer.confetti_burst(pos, 18, 280.0, 1.0, NVConfig.COLORS.gold)
 	if flick_impacts >= 6:
 		_unlock("pinball")
 
@@ -479,6 +494,7 @@ func _clear_room() -> void:
 		_unlock("one_flick")
 	if current_room >= 6 and not pit_save_used_ever:
 		_unlock("no_helmet")
+	fx_layer.confetti_burst(Vector2(640.0, 360.0), 20, 300.0, 1.0, NVConfig.COLORS.gold)
 
 	if current_room >= ROOMS_TOTAL:
 		if not endless_mode:
@@ -831,23 +847,141 @@ func _process(delta: float) -> void:
 	# Trailing FX while the doll flies.
 	if is_launched:
 		fx_layer.trail(ragdoll.get_center(), NVConfig.COLORS.cyan, 2.0, 0.15)
+		# Speed lines at high velocity.
+		var _s_speed: float = ragdoll.get_velocity().length()
+		if _s_speed > 350.0:
+			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 6, 50.0, NVConfig.COLORS.cyan, 0.1)
 
 	shake = maxf(shake - delta * 5.0, 0.0)
 
+	# --- Camera: smooth follow with lookahead + zoom at high speed ---
+	var target_cam: Vector2 = Vector2.ZERO
+	var target_zoom: float = 1.0
+	if is_launched and not settled:
+		var vel: Vector2 = ragdoll.get_velocity()
+		var speed: float = vel.length()
+		# Lookahead: camera leads in direction of motion.
+		var lookahead: Vector2 = vel.normalized() * min(speed * 0.15, 120.0)
+		target_cam = ragdoll.get_center() + lookahead - Vector2(640.0, 360.0)
+		# Slight zoom-out at high speed.
+		target_zoom = 1.0 + clampf((speed - 400.0) / 600.0, 0.0, 0.35)
+	else:
+		target_cam = _room_slingshot - Vector2(640.0, 360.0)
+	# Smooth damp.
+	_camera_offset = _camera_offset.lerp(target_cam, delta * 6.0)
+	_camera_zoom = lerp(_camera_zoom, target_zoom, delta * 4.0)
+
+	# Cloud / bird animation time.
+	_cloud_time += delta
+	_bird_time += delta
+
 func _draw() -> void:
 	var sz: Vector2 = get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, sz), NVConfig.COLORS["bg"])
 
-	var c: Color = NVConfig.COLORS["cyan"]
-	var grid: Color = Color(c.r, c.g, c.b, 0.03)
-	for gx in range(0, int(sz.x) + 64, 64):
-		draw_line(Vector2(gx, 0.0), Vector2(gx, sz.y), grid, 1.0)
-	for gy in range(0, int(sz.y) + 64, 64):
-		draw_line(Vector2(0.0), Vector2(sz.x, gy), grid, 1.0)
+	# --- Camera transform: apply offset + zoom to all world drawing ---
+	var cam: Vector2 = _camera_offset
+	var zoom: float = _camera_zoom
+
+	# --- Gradient sky: deep indigo top -> warm orange bottom, shifts to dusk over time ---
+	var top: Color = NVConfig.COLORS["sunset_deep"].lerp(NVConfig.COLORS["ink"], _time_of_day * 0.5)
+	var bottom: Color = NVConfig.COLORS["sunset_orange"].lerp(NVConfig.COLORS["sunset_deep"], _time_of_day * 0.6)
+	var band: float = 4.0
+	for y in range(0, int(sz.y) + int(band), int(band)):
+		var t: float = float(y) / float(sz.y)
+		var c: Color = top.lerp(bottom, t)
+		draw_line(Vector2(0.0, float(y)), Vector2(sz.x, float(y)), c, band)
+
+	# --- Sun glow (top right) ---
+	var sun_pos: Vector2 = Vector2(1020.0, 110.0)
+	draw_circle(sun_pos, 70.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.12))
+	draw_circle(sun_pos, 34.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.30))
+	draw_circle(sun_pos, 14.0, NVConfig.COLORS["sunset_gold"])
+	draw_circle(sun_pos, 6.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.9))
+
+	# --- Soft clouds (parallax layer 1, slow) ---
+	var cloud_off: Vector2 = cam * 0.15
+	var cloud_cycles: int = int(sz.x / 220.0) + 2
+	for i in range(cloud_cycles):
+		var cx: float = fposmod(float(i) * 220.0 + cloud_off.x, sz.x + 220.0) - 110.0
+		var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
+		var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
+		var ch: float = 44.0
+		var cloud_color: Color = Color(1.0, 1.0, 1.0, 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
+		draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
+		draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
+		draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
+		draw_circle(Vector2(cx + cw * 0.4, cy + ch * 0.2), ch * 0.45, cloud_color)
+
+	# --- Birds (parallax layer 2, medium) ---
+	var bird_off: Vector2 = cam * 0.3
+	var bird_cycles: int = int(sz.x / 300.0) + 2
+	for i in range(bird_cycles):
+		var bx: float = fposmod(float(i) * 300.0 + bird_off.x + _bird_time * 40.0, sz.x + 300.0) - 150.0
+		var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
+		var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
+		var bw: float = 18.0 + 6.0 * flap
+		var bird_color: Color = Color(0.15, 0.12, 0.22, 0.85)
+		# Simple bird silhouette: two curved wings
+		draw_line(Vector2(bx, by), Vector2(bx - bw * 0.5, by - 6.0), bird_color, 2.0)
+		draw_line(Vector2(bx - bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
+		draw_line(Vector2(bx, by), Vector2(bx + bw * 0.5, by - 6.0), bird_color, 2.0)
+		draw_line(Vector2(bx + bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
+
+	# --- Parallax skyline silhouettes with lit windows ---
+	var sky_off: Vector2 = cam * 0.5
+	var skyline_y: float = 560.0
+	var building_w: float = 90.0
+	var building_gap: float = 20.0
+	var building_count: int = int(sz.x / (building_w + building_gap)) + 2
+	for i in range(building_count):
+		var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
+		var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
+		bh = clampf(bh, 80.0, 220.0)
+		var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
+		# Ink-style silhouette
+		draw_rect(rect, NVConfig.COLORS["ink"])
+		draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
+		# Lit windows (small warm squares)
+		var wx: float = bx + 8.0
+		while wx < bx + building_w - 8.0:
+			var wy: float = skyline_y - bh + 12.0
+			while wy < skyline_y - 12.0:
+				var lit: bool = (sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6)
+				if lit:
+					draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
+				wy += 14.0
+			wx += 14.0
+
+	# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 42 + int(_cloud_time * 2.0) % 1000
+	for _ in range(24):
+		var nx: float = rng.randi_range(0, int(sz.x))
+		var ny: float = rng.randi_range(0, int(sz.y))
+		var ns: float = rng.randi_range(2, 8)
+		draw_rect(Rect2(nx, ny, ns, ns), Color(0.0, 0.0, 0.0, 0.06))
+
+	# --- Foreground ground silhouette (fastest parallax) ---
+	var ground_off: Vector2 = cam * 0.8
+	var ground_y: float = 696.0
+	var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
+	draw_rect(ground_rect, NVConfig.COLORS["ink"])
+	draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
+	# Rooftop detail on ground
+	var gw: float = 60.0
+	var gx: float = fposmod(ground_off.x, gw)
+	while gx < sz.x:
+		draw_line(Vector2(gx, ground_y), Vector2(gx + gw * 0.5, ground_y - 10.0), NVConfig.COLORS["sunset_deep"], 2.0)
+		draw_line(Vector2(gx + gw * 0.5, ground_y - 10.0), Vector2(gx + gw, ground_y), NVConfig.COLORS["sunset_deep"], 2.0)
+		gx += gw
 
 	var shake_offset: Vector2 = Vector2.ZERO
 	if shake > 0.0:
 		shake_offset = Vector2(randf_range(-shake, shake), randf_range(-shake, shake))
+
+	# Apply camera offset to all world-space drawing below.
+	var co: Vector2 = cam + shake_offset
+	var c: Color = NVConfig.COLORS["cyan"]
 
 	# Aim preview while dragging (14 ballistic dots).
 	if dragging and state == GameState.PLAYING:
@@ -857,25 +991,40 @@ func _draw() -> void:
 			dir = dir.normalized()
 		var power: float = clamp(dist, PHYSICS.min_pull, PHYSICS.max_pull) / PHYSICS.max_pull * PHYSICS.max_launch * launch_power_mult
 		var vel: Vector2 = dir * power
-		var p: Vector2 = pull_anchor + shake_offset
+		var p: Vector2 = center + (pull_anchor + co - center) * zoom
 		var v: Vector2 = vel
 		var g: Vector2 = Vector2(0.0, PHYSICS.gravity * gravity_mult)
+		var pulse_time: float = Time.get_ticks_msec() / 1000.0
 		for i in range(14):
 			p = p + v * 0.1
 			v = v + g * 0.1 * (1.0 - 0.12 * 0.1)
-			draw_circle(p, 2.5, Color(c.r, c.g, c.b, 0.75))
-		draw_line(pull_anchor + shake_offset, drag_end + shake_offset, c, 2.0)
-		draw_circle(pull_anchor + shake_offset, 6.0, c)
-		draw_circle(drag_end + shake_offset, 5.0, Color(c.r, c.g, c.b, 0.5))
+			var pulse: float = 0.7 + 0.3 * sin(pulse_time * 8.0 + float(i) * 0.5)
+			var dot_size: float = 2.5 * zoom * pulse
+			var dot_alpha: float = 0.5 + 0.5 * pulse
+			draw_circle(center + (p - center) * zoom, dot_size, Color(c.r, c.g, c.b, dot_alpha * 0.75))
+		draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)
+		draw_circle(center + (pull_anchor + co - center) * zoom, 6.0 * zoom, c)
+		draw_circle(center + (drag_end + co - center) * zoom, 5.0 * zoom, Color(c.r, c.g, c.b, 0.5))
 
 	# Rest position marker (always visible when not launched).
 	if not is_launched and state == GameState.PLAYING:
-		draw_rect(Rect2(last_rest_pos - Vector2(12, 12), Vector2(24, 24)), NVConfig.COLORS["dim"], false, 2.0)
-		draw_circle(last_rest_pos, 4.0, NVConfig.COLORS["cyan"])
+		var rp: Vector2 = center + (last_rest_pos + co - center) * zoom
+		draw_rect(Rect2(rp - Vector2(12, 12) * zoom, Vector2(24, 24) * zoom), NVConfig.COLORS["dim"], false, 2.0 * zoom)
+		draw_circle(center + (last_rest_pos + co - center) * zoom, 4.0 * zoom, NVConfig.COLORS["cyan"])
 
 	# Slingshot anchor visual (first flick anchor).
 	if state == GameState.PLAYING:
-		draw_circle(_room_slingshot, 10.0, NVConfig.COLORS["cyan"])
-		draw_circle(_room_slingshot, 6.0, NVConfig.COLORS["white"])
+		draw_circle(center + (_room_slingshot + co - center) * zoom, 10.0 * zoom, NVConfig.COLORS["cyan"])
+		draw_circle(center + (_room_slingshot + co - center) * zoom, 6.0 * zoom, NVConfig.COLORS["white"])
+
+	# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
+	if is_launched:
+		var doll_pos: Vector2 = ragdoll.get_center()
+		var shadow_screen: Vector2 = center + (doll_pos + co - center) * zoom
+		var height_above_ground: float = 696.0 - doll_pos.y
+		var shadow_scale: float = clampf(height_above_ground / 400.0, 0.25, 1.0)
+		var shadow_alpha: float = 0.40 * shadow_scale
+		draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha))
+		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha * 0.35))
 
 	# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
