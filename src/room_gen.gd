@@ -264,9 +264,9 @@ static func _generate_hazards(archetype: String, idx: int, rng: RandomNumberGene
 # Pickups (coin scatter along the flight arc + risky gem from room 2+)
 # ---------------------------------------------------------------------------
 
-static func _generate_pickups(idx: int, rng: RandomNumberGenerator, hazards: Array, slingshot: Vector2, exit_pos: Vector2) -> Array:
+static func _generate_pickups(idx: int, rng: RandomNumberGenerator, hazards: Array, slingshot: Vector2, exit_pos: Vector2, count_override: int = -1) -> Array:
 	var pickups: Array = []
-	var count: int = COIN_COUNTS[idx]
+	var count: int = count_override if count_override >= 0 else COIN_COUNTS[idx]
 
 	var dir: Vector2 = (exit_pos - slingshot).normalized()
 	var span: float = slingshot.distance_to(exit_pos)
@@ -306,8 +306,10 @@ static func _generate_pickups(idx: int, rng: RandomNumberGenerator, hazards: Arr
 # ---------------------------------------------------------------------------
 
 static func generate(seed_value: int, room_index: int) -> Dictionary:
-	assert(room_index >= 1 and room_index <= 8)
-	var idx: int = room_index - 1
+	assert(room_index >= 1)
+	# Endless mode: rooms past 8 cycle through archetypes with escalating difficulty.
+	var endless_level: int = max(0, room_index - 8)
+	var idx: int = (room_index - 1) % 8
 	var rng: RandomNumberGenerator = _rng(seed_value, room_index)
 	var archetype: String = ARCHETYPES[idx]
 
@@ -322,6 +324,16 @@ static func generate(seed_value: int, room_index: int) -> Dictionary:
 	var hazards: Array = _generate_hazards(archetype, idx, rng, rest, slingshot, exit_pos)
 	var pickups: Array = _generate_pickups(idx, rng, hazards, slingshot, exit_pos)
 
+	# Endless mode: escalating difficulty past room 8.
+	if endless_level > 0:
+		hazards = _apply_endless_scaling(hazards, endless_level, rng)
+		var coin_count: int = min(24, COIN_COUNTS[idx] + endless_level * 2)
+		pickups = _generate_pickups(idx, rng, hazards, slingshot, exit_pos, coin_count)
+
+	var base_flicks: int = BASE_FLICKS[idx]
+	if endless_level > 0:
+		base_flicks = max(2, base_flicks - endless_level / 3)
+
 	return {
 		"index": room_index,
 		"archetype": archetype,
@@ -333,5 +345,25 @@ static func generate(seed_value: int, room_index: int) -> Dictionary:
 		"walls": walls,
 		"hazards": hazards,
 		"pickups": pickups,
-		"flicks": BASE_FLICKS[idx],
+		"flicks": base_flicks,
 	}
+
+# --- Endless mode difficulty scaling (rooms 9+) ---
+
+static func _apply_endless_scaling(hazards: Array, endless_level: int, rng: RandomNumberGenerator) -> Array:
+	var speed_mult: float = 1.0 + 0.2 * float(endless_level)
+	var period_mult: float = 1.0 / (1.0 + 0.15 * float(endless_level))
+	# Scale existing hazards: faster movers, shorter cycles.
+	for i in range(hazards.size()):
+		var h: Dictionary = hazards[i]
+		if h.has("speed") and h.speed != null:
+			h.speed = float(h.speed) * speed_mult
+		if h.has("period") and h.period != null:
+			h.period = max(0.6, float(h.period) * period_mult)
+		hazards[i] = h
+	# Add extra saws as endless level rises.
+	var extra_count: int = endless_level
+	for _ in range(extra_count):
+		var p: Vector2 = Vector2(rng.randi_range(200, 1080), rng.randi_range(150, 550))
+		hazards.append(_hazard("saw", p, Vector2(28.0, 28.0), p - Vector2(50.0, 0.0), p + Vector2(50.0, 0.0), 2.0 * period_mult, rng.randf(), Vector2(1.0, 0.0), 0.0, 100.0 * speed_mult, {"rail": "horizontal"}))
+	return hazards

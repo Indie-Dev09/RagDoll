@@ -39,6 +39,10 @@ var run_time: float = 0.0
 var best_flick_run: int = 0
 var pit_save_used_ever: bool = false
 
+# Endless mode: active after clearing all 8 rooms; rooms keep escalating.
+var endless_mode: bool = false
+var endless_level: int = 0
+
 # Room flick economy
 var flicks_left: int = 3
 var flicks_max: int = 3
@@ -473,9 +477,21 @@ func _clear_room() -> void:
 		_unlock("style_8")
 	if flicks_used_room == 1:
 		_unlock("one_flick")
+	if current_room >= 6 and not pit_save_used_ever:
+		_unlock("no_helmet")
 
 	if current_room >= ROOMS_TOTAL:
-		_end_run(victory: true)
+		if not endless_mode:
+			# First time clearing all 8 rooms: win, then enter endless mode.
+			_unlock("run_clear")
+			endless_mode = true
+			endless_level = 1
+			ui.show_banner("ENDLESS MODE UNLOCKED", GOLD, "Rooms keep getting harder", 3.0)
+		else:
+			endless_level += 1
+		# Endless mode continues: draft for next room instead of ending the run.
+		_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
+		ui.show_draft(_pick_draft_cards(), current_room, _last_payout_text, _can_reroll())
 		return
 
 	_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
@@ -538,7 +554,7 @@ func _on_card_chosen(index: int) -> void:
 			flicks_bonus_next += 1
 
 	_draft_choices = []
-	if current_room >= ROOMS_TOTAL:
+	if current_room >= ROOMS_TOTAL and not endless_mode:
 		_end_run(victory: true)
 	else:
 		_advance_room()

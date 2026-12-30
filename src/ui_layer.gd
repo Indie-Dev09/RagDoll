@@ -160,7 +160,7 @@ func show_game_over(data: Dictionary) -> void:
 	# Stat grid.
 	var stats_y: float = cy + 20.0
 	draw_text("SCORE  " + str(score), TEXT, 28.0, Vector2(cx - 250.0, stats_y))
-	draw_text("ROOMS  " + str(rooms) + "/8", TEXT, 28.0, Vector2(cx - 40.0, stats_y))
+	draw_text("ROOMS  " + str(rooms), TEXT, 28.0, Vector2(cx - 40.0, stats_y))
 	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
 	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
 	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
@@ -443,7 +443,8 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	var cy: float = SAFE_TOP + 6.0
 	var room: int = _hud.has("room") and int(_hud["room"]) or 1
 	var rooms_total: int = _hud.has("rooms_total") and int(_hud["rooms_total"]) or 8
-	draw_text("ROOM %d/%d" % [room, rooms_total], TEXT, 26.0, Vector2(cx, cy))
+	var room_text: String = room > rooms_total and "ROOM %d" % [room] or "ROOM %d/%d" % [room, rooms_total]
+	draw_text(room_text, TEXT, 26.0, Vector2(cx, cy))
 	# Flick pips below room.
 	var flicks: int = _hud.has("flicks") and int(_hud["flicks"]) or 3
 	var flick_max: int = _hud.has("flick_max") and int(_hud["flick_max"]) or 3
