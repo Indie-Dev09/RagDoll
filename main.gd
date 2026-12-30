@@ -369,6 +369,10 @@ func _try_launch() -> void:
 	if dist < PHYSICS.min_pull:
 		_update_hud()
 		return                          # cancelled, no flick spent
+	# Point 82: dismiss the teach-by-playing ghost hand on the first launch.
+	if current_room == 1 and not save.tutorial_seen:
+		save.tutorial_seen = true
+		save.save_data()
 	var dir: Vector2 = pull
 	if dir.length() > 0.0:
 		dir = dir.normalized()
@@ -1459,6 +1463,26 @@ func _draw() -> void:
 			draw_circle(center + (_room_slingshot + co - center) * zoom, 10.0 * zoom, NVConfig.COLORS["cyan"])
 			draw_circle(center + (_room_slingshot + co - center) * zoom, 6.0 * zoom, NVConfig.COLORS["white"])
 
+			# Point 82: teach-by-playing ghost hand + arrow, room 1, first time only.
+			# Shows drag-then-release visually with no text walls; dismissed on first launch.
+			if not save.tutorial_seen and current_room == 1 and state == GameState.PLAYING and not is_launched and not dragging:
+				var _t: float = _cloud_time
+				var _pulse: float = 0.7 + 0.3 * sin(_t * 4.0)
+				var _hand: Vector2 = center + (_room_slingshot + co - center) * zoom
+				# Ghost hand (palm + fingertip).
+				draw_circle(_hand, 11.0 * zoom, NVConfig.COLORS["cyan"])
+				draw_circle(_hand, 7.0 * zoom, NVConfig.COLORS["white"])
+				# Pulsing hint ring around the hand.
+				draw_circle(_hand, 18.0 * _pulse * zoom, Color(NVConfig.COLORS["cyan"].r, NVConfig.COLORS["cyan"].g, NVConfig.COLORS["cyan"].b, 0.5))
+				# Release arrow pointing toward the exit.
+				var _to_exit: Vector2 = (_room_exit - _room_slingshot)
+				if _to_exit.length() > 0.0:
+					_to_exit = _to_exit.normalized()
+				var _arrow_end: Vector2 = _hand + _to_exit * 90.0 * zoom
+				draw_line(_hand, _arrow_end, NVConfig.COLORS["gold"], 3.0 * zoom)
+				var _perp: Vector2 = Vector2(-_to_exit.y, _to_exit.x)
+				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 + _perp * 9.0, NVConfig.COLORS["gold"], 3.0 * zoom)
+				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 - _perp * 9.0, NVConfig.COLORS["gold"], 3.0 * zoom)
 		# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
 		if is_launched:
 			var doll_pos: Vector2 = ragdoll.get_center()
