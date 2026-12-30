@@ -48,9 +48,20 @@ const EXIT_RADIUS: float = 20.0
 const COIN_RADIUS: float = 8.0
 const GEM_RADIUS: float = 12.0
 
+# Consistent sun direction (top-right). Cast shadows point opposite (-SUN_DIR).
+# Used for long soft shadows (point 56) and contact shadows (points 54/65).
+const SUN_DIR: Vector2 = Vector2(1.0, -0.5).normalized()
+
 # Settable property: main.gd assigns the NVRagdoll so near-miss distance
 # checks can read the torso position.
 var ragdoll_ref: Node2D = null
+
+# Spring compression state (point 58): compression 0..1 with overshoot decay,
+# triggered when the ragdoll lands on a spring. Synced with ragdoll squash.
+var _spring_squash: float = 0.0
+var _spring_squash_vel: float = 0.0
+const SPRING_SQUASH_STIFFNESS: float = 28.0
+const SPRING_SQUASH_DAMPING: float = 14.0
 
 # Live state.
 var _instances: Array = []       # { kind, node, pos, size, anchor, a, b, period, phase, dir, speed, on_frac, active, last_cycle, fire_blink_until, value, consumed }
@@ -140,6 +151,14 @@ func reset_near_miss() -> void:
 	_near_miss_done.clear()
 
 
+# Spring compression trigger (point 58): called by main.gd when the ragdoll
+# lands on a spring. Sets up a damped spring-mass squash with overshoot.
+func spring_hit(speed: float) -> void:
+	var target: float = clampf(speed / 600.0, 0.15, 0.8)
+	_spring_squash = max(_spring_squash, target)
+	_spring_squash_vel = 0.0
+
+
 # -----------------------------------------------------------------------
 # Update / animation (called once per frame by main.gd's _physics_process)
 # -----------------------------------------------------------------------
@@ -149,6 +168,18 @@ func update(delta: float) -> void:
 		return
 
 	t_sec += delta * _time_scale
+
+	# Spring squash damped oscillation with overshoot (point 58).
+	if _spring_squash > 0.005:
+		var accel: float = -SPRING_SQUASH_STIFFNESS * _spring_squash - SPRING_SQUASH_DAMPING * _spring_squash_vel
+		_spring_squash_vel += accel * delta
+		_spring_squash += _spring_squash_vel * delta
+		if _spring_squash < 0.0:
+			_spring_squash = 0.0
+			_spring_squash_vel = 0.0
+	else:
+		_spring_squash = 0.0
+		_spring_squash_vel = 0.0
 
 	_update_saws()
 	_update_crushers()
@@ -658,13 +689,28 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 	var color: Color = _hazard_color(kind)
 	var glow: Color = Color(color.r, color.g, color.b, 0.35)
 
+	# Layered shadows under every hazard/platform (points 54, 56, 65).
+	var rect: Rect2 = Rect2(pos - size * 0.5, size)
+	_draw_contact_shadow(pos, size)
+	_draw_ambient_shadow(pos, size)
+	_draw_long_shadow(pos, size)
+	# Surface texture variation (point 64).
+	_draw_material_texture(kind, rect)
+	# Specular streak on shiny surfaces; matte stays flat (points 53, 67).
+	_draw_specular_streak(kind, pos, size, t)
+
 	match kind:
 		"wall", "floor":
-			var rect: Rect2 = Rect2(pos - size * 0.5, size)
 			draw_rect(rect, NVConfig.COLORS["slate"])
 			# Ink outline.
 			draw_rect(rect, NVConfig.COLORS["ink"], false, 2.0)
 			draw_line(rect.position, rect.position + Vector2(size.x, 0.0), NVConfig.COLORS["cyan"], 2.0)
+			# Edge chips / bevel detail (point 63): small darker nicks on corners.
+			var chip_c: Color = Color(NVConfig.COLORS["ink"], 0.5)
+			draw_line(rect.position + Vector2(2.0, 2.0), rect.position + Vector2(6.0, 2.0), chip_c, 1.5)
+			draw_line(rect.position + Vector2(size.x - 2.0, 2.0), rect.position + Vector2(size.x - 6.0, 2.0), chip_c, 1.5)
+			draw_line(rect.position + Vector2(2.0, size.y - 2.0), rect.position + Vector2(6.0, size.y - 2.0), chip_c, 1.5)
+			draw_line(rect.position + Vector2(size.x - 2.0, size.y - 2.0), rect.position + Vector2(size.x - 6.0, size.y - 2.0), chip_c, 1.5)
 
 		"spikes":
 			_draw_spikes(pos, size, color, glow)
@@ -688,6 +734,11 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 				pts.append(pos + Vector2(cos(ang), sin(ang)) * rr)
 			draw_polyline(pts, color, 2.0, true)
 			draw_circle(pos, r * 0.3, color)
+			# Bolt detail on saw hub (point 63).
+			var bolt_c: Color = Color(NVConfig.COLORS["ink"], 0.7)
+			for i in range(4):
+				var bang: float = float(i) * 0.5 * PI + t * 1.0
+				draw_circle(pos + Vector2(cos(bang), sin(bang)) * (r * 0.5), 1.5, bolt_c)
 
 		"cannon":
 			var rect: Rect2 = Rect2(pos - size * 0.5, size)
@@ -704,6 +755,12 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 				var muzzle: Vector2 = pos + dir * size.x * 0.5
 				draw_circle(muzzle, 6.0, NVConfig.COLORS["cyan"])
 				draw_circle(muzzle, 3.0, NVConfig.COLORS["white"])
+		# Bolt detail on cannon body corners (point 63).
+		var bolt_c: Color = Color(NVConfig.COLORS["ink"], 0.7)
+		var bw: float = size.x * 0.5
+		var bh: float = size.y * 0.5
+		for cpos in [Vector2(-bw, -bh), Vector2(bw, -bh), Vector2(-bw, bh), Vector2(bw, bh)]:
+			draw_circle(pos + cpos, 2.0, bolt_c)
 
 		"crusher":
 			_draw_crusher(h, pos, size, t, color, glow)
@@ -854,14 +911,18 @@ func _draw_fan(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color)
 
 func _draw_spring(pos: Vector2, size: Vector2, t: float, color: Color, glow: Color) -> void:
 	var half: Vector2 = size * 0.5
-	var rect: Rect2 = Rect2(pos - half, size)
+	# Point 58: spring compression with overshoot (synced with ragdoll squash).
+	var squash: float = _spring_squash
+	var comp_h: float = size.y * (1.0 - squash * 0.6)
+	var comp_y: float = pos.y - comp_h * 0.5
+	var rect: Rect2 = Rect2(pos.x - half.x, comp_y, size.x, comp_h)
 	draw_rect(rect, color)
 	_draw_rect_outline(rect, glow, 1.0)
 	# Ink outline on spring.
 	_draw_rect_outline(rect, NVConfig.COLORS["ink"], 1.5)
 	var coils: int = 6
 	for i in range(coils):
-		var yy: float = pos.y - half.y + float(i + 1) * size.y / float(coils + 1)
+		var yy: float = comp_y + float(i + 1) * comp_h / float(coils + 1)
 		draw_line(Vector2(pos.x - half.x, yy), Vector2(pos.x + half.x, yy), Color(color.r, color.g, color.b, 0.6), 1.0)
 	draw_circle(pos, 3.0, NVConfig.COLORS["white"])
 
@@ -912,6 +973,77 @@ func _draw_rect_outline(rect: Rect2, color: Color, width: float = 1.0) -> void:
 	draw_line(br, bl, color, width)
 	draw_line(bl, tl, color, width)
 
+
+# --- Contact / long shadows (points 54, 56, 65) ---
+# Tight dark contact shadow directly under a hazard/platform.
+func _draw_contact_shadow(pos: Vector2, size: Vector2) -> void:
+	var rect: Rect2 = Rect2(pos.x - size.x * 0.5, pos.y + size.y * 0.5 - 2.0, size.x, 4.0)
+	draw_rect(rect, Color(NVConfig.COLORS["ink"], 0.35))
+
+# Wide soft ambient shadow (layered with contact shadow for depth).
+func _draw_ambient_shadow(pos: Vector2, size: Vector2) -> void:
+	var rect: Rect2 = Rect2(pos.x - size.x * 0.6, pos.y + size.y * 0.5 - 6.0, size.x * 1.2, 10.0)
+	draw_rect(rect, Color(NVConfig.COLORS["ink"], 0.18))
+
+# Long soft shadow cast opposite the sun (consistent direction).
+func _draw_long_shadow(pos: Vector2, size: Vector2, length: float = 140.0) -> void:
+	var cast: Vector2 = -SUN_DIR * length
+	var rect: Rect2 = Rect2(pos.x - size.x * 0.5, pos.y + size.y * 0.5, size.x, 2.0)
+	draw_rect(rect, Color(NVConfig.COLORS["ink"], 0.10))
+	# Fade tail: draw a series of shrinking rects along the cast direction.
+	var steps: int = 6
+	for i in range(steps):
+		var f: float = float(i) / float(max(steps - 1, 1))
+		var r2: Rect2 = Rect2(pos.x + cast.x * f - size.x * 0.5 * (1.0 - f * 0.6),
+							  pos.y + size.y * 0.5 + cast.y * f,
+							  size.x * (1.0 - f * 0.6), 1.5)
+		draw_rect(r2, Color(NVConfig.COLORS["ink"], 0.06 * (1.0 - f)))
+
+# --- Surface texture variation (point 64) ---
+# Seeded hatch pattern so stone/metal/wood/rubber read differently.
+func _draw_material_texture(kind: String, rect: Rect2) -> void:
+	var seed: int = 0
+	match kind:
+		"wall", "floor": seed = 1009   # stone: dense short hatch
+		"saw", "cannon", "crusher": seed = 1301  # metal: sparse rivet dots
+		"spring": seed = 2017          # rubber: wavy lines
+		_: return
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = seed
+	var half: Vector2 = rect.size * 0.5
+	var cx: float = rect.position.x + half.x
+	var cy: float = rect.position.y + half.y
+	if kind == "wall" or kind == "floor":
+		for _ in range(14):
+			var x: float = cx + rng.randf_range(-half.x, half.x)
+			var y: float = cy + rng.randf_range(-half.y, half.y)
+			draw_rect(Rect2(x, y, 3.0, 1.0), Color(NVConfig.COLORS["ink"], 0.25))
+	elif kind == "saw" or kind == "cannon" or kind == "crusher":
+		for _ in range(8):
+			var x: float = cx + rng.randf_range(-half.x * 0.8, half.x * 0.8)
+			var y: float = cy + rng.randf_range(-half.y * 0.8, half.y * 0.8)
+			draw_circle(Vector2(x, y), 2.0, Color(NVConfig.COLORS["ink"], 0.35))
+	elif kind == "spring":
+		for _ in range(6):
+			var x: float = cx + rng.randf_range(-half.x * 0.7, half.x * 0.7)
+			draw_line(Vector2(x, rect.position.y + 2.0), Vector2(x + 4.0, rect.position.y + rect.size.y - 2.0), Color(NVConfig.COLORS["ink"], 0.25), 1.0)
+
+# --- Specular / gloss streaks (points 53, 67) ---
+# Shiny/metallic surfaces get a moving specular streak; matte stays flat.
+func _draw_specular_streak(kind: String, pos: Vector2, size: Vector2, t: float) -> void:
+	# Matte surfaces: no streak.
+	if kind == "wall" or kind == "floor" or kind == "spikes" or kind == "spring" or kind == "pit":
+		return
+	var shiny: bool = kind == "saw" or kind == "cannon" or kind == "crusher" or kind == "coin" or kind == "gem"
+	if not shiny:
+		return
+	var phase: float = fposmod(t * 2.0 + 0.5, 1.0)
+	var dir: Vector2 = Vector2(1.0, -0.6).normalized()
+	var streak_len: float = size.x * 0.6 + size.y * 0.4
+	var start: Vector2 = pos - dir * streak_len * 0.5 + Vector2((phase - 0.5) * streak_len * 0.8, 0.0)
+	var end: Vector2 = start + dir * streak_len * 0.5
+	var alpha: float = 0.35 + 0.25 * sin(t * 6.0)
+	draw_line(start, end, Color(1.0, 1.0, 1.0, alpha), 1.5)
 
 func _hazard_color(kind: String) -> Color:
 	match kind:

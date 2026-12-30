@@ -500,6 +500,11 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	if speed >= 180.0:
 		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 6, 80.0, 0.45)
 		fx_layer.spark_burst(pos, ragdoll.get_velocity(), 6, 260.0, 0.4, color)
+	# Point 59: bigger soft dust clouds on hard landings/slides (pooled one-shot emitters).
+	# Point 68: volumetric-style layered translucent dust/smoke puffs with soft edges on impacts/slides.
+	if other_kind == "floor" and speed >= 220.0:
+		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 16, 140.0, 0.9)
+		fx_layer.smoke_puff(pos, 28.0, NVConfig.COLORS.slate, 1.0)
 	fx_layer.damage_number(pos, points, color, crit=(is_head or points >= 120), label="BONK +%d" % [points])
 	if not save.reduce_flash:
 		fx_layer.screen_flash(NVConfig.COLORS.white, 0.1, 0.08)
@@ -551,6 +556,7 @@ func _on_hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 				var v: Vector2 = ragdoll.get_velocity()
 				v.y = -420.0 * spring_mult
 				ragdoll.launch(v)
+				hazard_layer.spring_hit(v.length())  # point 58: spring compression + overshoot
 				fx_layer.ring(pos, 30.0, NVConfig.COLORS.gold, 0.25, 4.0)  # bounce pop shockwave
 				audio.play("spring")
 		"coin", "gem", "exit", "saw", "spikes", "crusher", "cannon", "ball", "wall", "floor":
@@ -1205,7 +1211,10 @@ func _draw() -> void:
 		var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
 		var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
 		var ch: float = 44.0
+		# Point 69: depth-of-field feel — far parallax layers (clouds) slightly desaturated,
+		# while the gameplay layer stays tack sharp.
 		var cloud_color: Color = Color(NVConfig.COLORS["text"], 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
+		cloud_color = cloud_color.lerp(Color(0.45, 0.48, 0.58, 1.0), 0.45)
 		draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
 		draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
 		draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
@@ -1280,6 +1289,14 @@ func _draw() -> void:
 	var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
 	draw_rect(ground_rect, NVConfig.COLORS["ink"])
 	draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
+	# Point 52: fine ripple/grain detail texture on large surfaces, low alpha.
+	var r_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	r_rng.seed = 1729 + int(_cloud_time * 2.0) % 1000
+	for _ in range(16):
+		var rx: float = r_rng.randi_range(0, int(sz.x))
+		var ry: float = ground_y + r_rng.randi_range(0, 24)
+		var rs: float = float(r_rng.randi_range(1, 3))
+		draw_rect(Rect2(rx, ry, rs, rs), Color(NVConfig.COLORS["ink"], 0.05))
 	# Rooftop detail on ground
 	var gw: float = 60.0
 	var gx: float = fposmod(ground_off.x, gw)
@@ -1287,6 +1304,11 @@ func _draw() -> void:
 		draw_line(Vector2(gx, ground_y), Vector2(gx + gw * 0.5, ground_y - 10.0), NVConfig.COLORS["sunset_deep"], 2.0)
 		draw_line(Vector2(gx + gw * 0.5, ground_y - 10.0), Vector2(gx + gw, ground_y), NVConfig.COLORS["sunset_deep"], 2.0)
 		gx += gw
+
+	# Point 66: bounced-light tint — warm glow near the ground (undersides), cool sky above.
+	var bounce_h: float = 34.0
+	var bounce_rect: Rect2 = Rect2(0.0, ground_y - bounce_h, sz.x, bounce_h)
+	draw_rect(bounce_rect, Color(NVConfig.COLORS["sunset_gold"], 0.06))
 
 	var shake_offset: Vector2 = Vector2.ZERO
 	if shake > 0.0:
@@ -1344,6 +1366,14 @@ func _draw() -> void:
 		var shadow_alpha: float = 0.40 * shadow_scale
 		draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha))
 		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha * 0.35))
+		# Point 56: soft long shadow cast opposite the sun (consistent direction).
+		var sun_dir: Vector2 = Vector2(1.0, -0.5).normalized()
+		var cast: Vector2 = -sun_dir * 120.0 * shadow_scale
+		var sh_alpha: float = shadow_alpha * 0.5
+		for s in range(4):
+			var f: float = float(s) / 3.0
+			var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
+			draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
 
 	# Ghost of best endless run (point 46): faint dotted trace of the best path.
 	if save.ghost_enabled and _ghost_path.size() > 0 and state == GameState.PLAYING:

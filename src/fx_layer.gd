@@ -20,6 +20,9 @@ const CAP_AFTERIMAGES: int = 24
 const CAP_TRAILS: int = 240
 const CAP_SPEEDLINES: int = 100
 const CAP_CONFETTI: int = 160
+const CAP_TRACK_MARKS: int = 60
+const CAP_SMOKE_PUFFS: int = 40
+const CAP_GLOSS_STREAKS: int = 30
 
 # --- Tuning ---
 const NUMBER_RISE_SPEED: float = 44.0   # pixels per second, upward
@@ -46,6 +49,9 @@ var _afterimages: Array[Dictionary] = []
 var _trails: Array[Dictionary] = []
 var _speedlines: Array[Dictionary] = []
 var _confetti: Array[Dictionary] = []
+var _track_marks: Array[Dictionary] = []
+var _smoke_puffs: Array[Dictionary] = []
+var _gloss_streaks: Array[Dictionary] = []
 var _flashes: Array[Dictionary] = []
 
 func _ready() -> void:
@@ -63,6 +69,9 @@ func clear() -> void:
 	_trails.clear()
 	_speedlines.clear()
 	_confetti.clear()
+	_track_marks.clear()
+	_smoke_puffs.clear()
+	_gloss_streaks.clear()
 	_flashes.clear()
 	queue_redraw()
 
@@ -251,6 +260,52 @@ func confetti_burst(pos: Vector2, count: int = 16, speed: float = 260.0, life: f
 		}
 		_push(_confetti, entry, CAP_CONFETTI)
 
+# Track marks: long-lived fading scrape lines left where the ragdoll slides or
+# bounces hard (point 57). Pooled and capped; each mark fades to transparent.
+func track_marks(pos: Vector2, dir: Vector2, length: float, color: Color = COLOR_SLATE, life: float = 2.5) -> void:
+	var d: Vector2 = dir
+	if d.length_squared() < 0.01:
+		d = Vector2(1.0, 0.0)
+	d = d.normalized()
+	var entry: Dictionary = {
+		"pos": pos,
+		"dir": d,
+		"len": max(8.0, length),
+		"color": color,
+		"age": 0.0,
+		"life": max(0.5, life),
+	}
+	_push(_track_marks, entry, CAP_TRACK_MARKS)
+
+# Smoke puff: layered translucent dust/smoke with soft edges on impacts and
+# slides (point 68). Expands and fades out.
+func smoke_puff(pos: Vector2, radius: float = 24.0, color: Color = COLOR_SLATE, life: float = 1.0) -> void:
+	var entry: Dictionary = {
+		"pos": pos,
+		"radius": max(4.0, radius),
+		"color": color,
+		"age": 0.0,
+		"life": max(0.3, life),
+	}
+	_push(_smoke_puffs, entry, CAP_SMOKE_PUFFS)
+
+# Gloss streak: short moving reflection streak on metal hazards / cannon / coins
+# (point 67). Drawn as a bright thin highlight that fades.
+func gloss_streak(pos: Vector2, dir: Vector2, length: float = 28.0, color: Color = COLOR_CYAN, life: float = 0.35) -> void:
+	var d: Vector2 = dir
+	if d.length_squared() < 0.01:
+		d = Vector2(1.0, 0.0)
+	d = d.normalized()
+	var entry: Dictionary = {
+		"pos": pos,
+		"dir": d,
+		"len": max(6.0, length),
+		"color": color,
+		"age": 0.0,
+		"life": max(0.1, life),
+	}
+	_push(_gloss_streaks, entry, CAP_GLOSS_STREAKS)
+
 # Ambient particles: slow drifting dust/pollen/fireflies, warm-lit, low count.
 func ambient(pos: Vector2, color: Color = COLOR_GOLD, count: int = 3, speed: float = 25.0, life: float = 2.5) -> void:
 	for _ in range(count):
@@ -354,6 +409,33 @@ func update(delta: float) -> void:
 		cf["vel"] = cf["vel"] + Vector2(0.0, CONFETTI_GRAVITY) * delta
 		cf["rot"] = cf["rot"] + cf["rot_vel"] * delta
 
+	# --- track marks (persistent fading scrape lines) ---
+	for i in range(_track_marks.size() - 1, -1, -1):
+		var tm: Dictionary = _track_marks[i]
+		tm["age"] = tm["age"] + delta
+		if tm["age"] / tm["life"] >= 1.0:
+			_track_marks.remove_at(i)
+			continue
+		alive = true
+
+	# --- smoke puffs (expand and fade) ---
+	for i in range(_smoke_puffs.size() - 1, -1, -1):
+		var sp: Dictionary = _smoke_puffs[i]
+		sp["age"] = sp["age"] + delta
+		if sp["age"] / sp["life"] >= 1.0:
+			_smoke_puffs.remove_at(i)
+			continue
+		alive = true
+
+	# --- gloss streaks (short fading highlights) ---
+	for i in range(_gloss_streaks.size() - 1, -1, -1):
+		var gs: Dictionary = _gloss_streaks[i]
+		gs["age"] = gs["age"] + delta
+		if gs["age"] / gs["life"] >= 1.0:
+			_gloss_streaks.remove_at(i)
+			continue
+		alive = true
+
 	# --- bolts ---
 	for i in range(_bolts.size() - 1, -1, -1):
 		var bt: Dictionary = _bolts[i]
@@ -443,6 +525,41 @@ func _draw() -> void:
 		cf_draw_pts.append(cf_draw_pts[0])
 		for seg in range(1, cf_draw_pts.size()):
 			draw_line(cf_draw_pts[seg - 1], cf_draw_pts[seg], c, 2.0)
+
+	# 1d. track marks — long-lived fading scrape lines (point 57)
+	for tm in _track_marks:
+		t = tm["age"] / tm["life"]
+		c = tm["color"]
+		c.a = c.a * (1.0 - t)
+		var tm_dir: Vector2 = tm["dir"]
+		var tm_len: float = tm["len"]
+		var tm_start: Vector2 = tm["pos"]
+		var tm_end: Vector2 = tm["pos"] + tm_dir * tm_len
+		draw_line(tm_start, tm_end, c, 2.0)
+		# soft fade edges: fainter parallel line beside it
+		var side: Vector2 = Vector2(-tm_dir.y, tm_dir.x)
+		draw_line(tm_start + side * 1.0, tm_end + side * 1.0, Color(c.r, c.g, c.b, c.a * 0.35), 1.0)
+
+	# 1e. smoke puffs — layered translucent dust with soft edges (point 68)
+	for sp in _smoke_puffs:
+		t = sp["age"] / sp["life"]
+		c = sp["color"]
+		c.a = c.a * (1.0 - t) * 0.5
+		var sr: float = sp["radius"] * (0.4 + 0.6 * t)
+		draw_circle(sp["pos"], sr, c)
+		draw_circle(sp["pos"], sr * 0.5, Color(c.r, c.g, c.b, c.a * 0.6))
+
+	# 1f. gloss streaks — moving reflection highlights on metal (point 67)
+	for gs in _gloss_streaks:
+		t = gs["age"] / gs["life"]
+		c = gs["color"]
+		c.a = c.a * (1.0 - t)
+		var gs_dir: Vector2 = gs["dir"]
+		var gs_len: float = gs["len"]
+		var gs_start: Vector2 = gs["pos"]
+		var gs_end: Vector2 = gs["pos"] + gs_dir * gs_len
+		draw_line(gs_start, gs_end, c, 2.0)
+		draw_line(gs_start, gs_start - gs_dir * gs_len * 0.35, Color(c.r, c.g, c.b, c.a * 0.45), 1.0)
 
 	# 3. rings — expanding arc, optional soft fill
 	for rn in _rings:
