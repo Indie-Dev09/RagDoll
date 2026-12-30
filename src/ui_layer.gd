@@ -444,21 +444,42 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	var room: int = _hud.has("room") and int(_hud["room"]) or 1
 	var rooms_total: int = _hud.has("rooms_total") and int(_hud["rooms_total"]) or 8
 	var room_text: String = room > rooms_total and "ROOM %d" % [room] or "ROOM %d/%d" % [room, rooms_total]
-	draw_text(room_text, TEXT, 26.0, Vector2(cx, cy))
+	draw_text_ink(room_text, TEXT, 28.0, Vector2(cx, cy))
 	# Flick pips below room.
 	var flicks: int = _hud.has("flicks") and int(_hud["flicks"]) or 3
 	var flick_max: int = _hud.has("flick_max") and int(_hud["flick_max"]) or 3
 	for i in range(flick_max):
 		var px: float = cx + float(i) * 26.0
 		var filled: bool = i < flicks
-		draw_rect(Rect2(px, cy + 34.0, 20.0, 7.0), filled and CYAN or DIM)
+		draw_rect(Rect2(px, cy + 36.0, 20.0, 7.0), filled and CYAN or DIM)
+
+	# Goals ladder (point 34): bottom-left, always visible.
+	var goals: Array = _hud.has("goals") and _hud["goals"] or []
+	var gy: float = cy + 58.0
+	if goals.size() > 0:
+		draw_text("GOALS", DIM, 18.0, Vector2(cx, gy))
+		gy += 22.0
+		var gw: float = 150.0
+		for g in goals:
+			var desc: String = String(g.has("desc") and g["desc"] or "Goal")
+			var prog: int = int(g.has("progress") and g["progress"] or 0)
+			var tgt: int = int(g.has("target") and g["target"] or 1)
+			var done: bool = g.has("done") and g["done"]
+			var pct: float = clampf(float(prog) / float(max(1, tgt)), 0.0, 1.0)
+			var gcolor: Color = done and GOLD or TEXT
+			draw_text(desc, gcolor, 19.0, Vector2(cx, gy))
+			draw_rect(Rect2(cx + 172.0, gy + 3.0, gw, 5.0), DIM)
+			draw_rect(Rect2(cx + 172.0, gy + 3.0, gw * pct, 5.0), gcolor)
+			if done:
+				draw_text("DONE", GOLD, 16.0, Vector2(cx + 334.0, gy))
+			gy += 20.0
 	# Top-right: score + style + coins.
 	var rx: float = SAFE_RIGHT
 	var score: int = _hud.has("score") and int(_hud["score"]) or 0
 	var style_mult: float = _hud.has("style_mult") and float(_hud["style_mult"]) or 1.0
 	var coins: int = _hud.has("coins") and int(_hud["coins"]) or 0
 	var best_score: int = _hud.has("best_score") and int(_hud["best_score"]) or 0
-	draw_text("SCORE  " + str(score), TEXT, 26.0, Vector2(rx, cy), right=true)
+	draw_text_ink("SCORE  " + str(score), TEXT, 26.0, Vector2(rx, cy), right=true)
 	var style_color: Color = style_mult >= 4.0 and GOLD or CYAN
 	draw_text("STYLE  x%d" % [int(style_mult)], style_color, 26.0, Vector2(rx, cy + 32.0), right=true)
 	draw_text("COINS  " + str(coins), GOLD, 26.0, Vector2(rx, cy + 60.0), right=true)
@@ -471,6 +492,11 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Time (daily).
 	var time: float = _hud.has("time") and float(_hud["time"]) or 0.0
 	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 114.0), right=true)
+	# Distance (endless mode; point 39).
+	var endless: bool = _hud.has("endless") and _hud["endless"]
+	if endless:
+		var dist_m: int = int(floor(float(_hud.has("distance") and _hud["distance"] or 0.0) / 100.0))
+		draw_text("DIST  %dm" % [dist_m], GOLD, 20.0, Vector2(rx, cy + 138.0), right=true)
 	# Hint pill (bottom center).
 	if _hint_timer > 0.0 and _hint_text != "":
 		_draw_hint_pill(_hint_text)
@@ -560,6 +586,12 @@ func draw_text(text: String, color: Color, size: float, pos: Vector2, center: bo
 	elif right:
 		x = pos.x - w
 	draw_string(f, Vector2(x, pos.y), text, color, -1, size)
+
+# Ink-outlined numeral for painterly HUD readability (point 31).
+func draw_text_ink(text: String, color: Color, size: float, pos: Vector2, center: bool = false, right: bool = false) -> void:
+	var ink: Color = Color(0.04, 0.04, 0.09, 1.0)
+	draw_text(text, ink, size, pos + Vector2(2.0, 2.0), center, right)
+	draw_text(text, color, size, pos, center, right)
 
 func fmt(template: String, arg: float) -> String:
 	var s: String = str(arg)

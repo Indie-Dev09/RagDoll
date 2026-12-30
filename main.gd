@@ -106,6 +106,19 @@ var _coyote_until: float = 0.0        # grace after settling to still re-aim / n
 var _run_start_time: float = 0.0      # first-10-seconds hook clock
 var _first_10s_hook_done: bool = false
 
+	var _room_exit: Vector2 = Vector2.ZERO
+	# Goals ladder (point 34): 3 active goals per run.
+	var _goals: Array = []
+	var _goals_completed: int = 0
+	var _near_miss_count: int = 0
+	var _max_flight_single: int = 0    # best single-launch flight, tenths of a second
+	# Distance traveled (point 39: endless distance banners).
+	var _distance_run: float = 0.0
+	var _best_distance: int = 0
+	var _next_distance_banner: float = 100.0
+	# Combo banking pulse (point 32).
+	var _style_pulse_timer: float = 0.0
+
 # Screen flow
 var wipeout_reason: String = ""
 var _draft_choices: Array = []
@@ -207,6 +220,11 @@ func _new_run(daily_run: bool) -> void:
 	state = GameState.PLAYING
 	_run_start_time = Time.get_ticks_msec() / 1000.0
 	_first_10s_hook_done = false
+	# Goals ladder: generate 3 starting goals.
+	_gen_goals()
+	_distance_run = 0.0
+	_best_distance = 0  # session-only best distance; persistence can be added to save_data later
+	_next_distance_banner = 100.0
 	_load_room(1)
 	ui.show_gameplay()
 	portal.gameplay_start()
@@ -234,6 +252,7 @@ func _load_room(index: int) -> void:
 	_time_of_day = clampf(float(current_room - 1) / 12.0, 0.0, 0.85)
 
 	last_rest_pos = room.rest
+	_room_exit = room["exit"] if room.has("exit") else Vector2(1080.0, 100.0)
 	ragdoll.place(room.rest)
 	ragdoll.set_physics(_physics_cfg())
 
@@ -374,6 +393,23 @@ func _on_settled() -> void:
 	if _land_speed > 120.0:
 		fx_layer.dust_burst(ragdoll.get_center(), NVConfig.COLORS.slate, 8, 90.0, 0.5)
 
+	# Airtime bonus (point 33): reward long flights on landing.
+	if flight_timer > 1.0:
+		var _air_points: int = int(flight_timer * 50.0)
+		score += _air_points
+		fx_layer.damage_number(ragdoll.get_center(), _air_points, NVConfig.COLORS.cyan, label="AIRTIME +%d" % [_air_points])
+
+	# Combo banking (point 32): a gentle landing banks the combo for safe points.
+	if _land_speed < 140.0 and style_chain >= 2:
+		var _bank: int = style_chain * 20
+		score += _bank
+		style_chain = 1
+		style_mult = 1.0
+		style_timer = 0.0
+		_style_pulse_timer = 0.6
+		fx_layer.damage_number(ragdoll.get_center(), _bank, NVConfig.COLORS.gold, label="BANKED +%d" % [_bank])
+		ui.show_banner("COMBO BANKED", NVConfig.COLORS.gold, "Safe points", 1.8)
+
 	if flick_impacts >= 6:
 		_unlock("pinball")
 	best_flick_run = max(best_flick_run, flick_impacts)
@@ -382,6 +418,8 @@ func _on_settled() -> void:
 		_clear_room()
 	elif flicks_left <= 0:
 		_wipeout("out_of_flicks")
+	else:
+		_update_hud()
 	# else: doll rests; player may flick again
 
 func _on_hazard_danger(kind: String, pos: Vector2) -> void:
@@ -416,6 +454,7 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		return
 
 	impacts_total += 1
+	_check_goals()
 	flick_impacts += 1
 	best_flick_run = max(best_flick_run, flick_impacts)
 
@@ -493,7 +532,9 @@ func _on_hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 func _on_near_miss(kind: String, pos: Vector2) -> void:
 	score += int(SCORE.near_miss)
 	style_timer = 0.0                   # keep the chain alive
+	_near_miss_count += 1
 	fx_layer.ring(pos, 26.0, NVConfig.COLORS.cyan, 0.3)
+	_check_goals()
 	_update_hud()
 
 func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
@@ -505,6 +546,7 @@ func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	audio.play("coin")
 	if coins_run >= 100:
 		_unlock("coin_100")
+	_check_goals()
 	_update_hud()
 
 func _on_exit_reached() -> void:
@@ -527,6 +569,7 @@ func _clear_room() -> void:
 	score += clear_points
 	coins_run += int(floor(float(clear_points) / 120.0))
 	rooms_cleared_run += 1
+	_check_goals()
 
 	_unlock("first_clear")
 	if current_room == 4:
@@ -557,6 +600,62 @@ func _clear_room() -> void:
 
 	_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
 	ui.show_draft(_pick_draft_cards(), current_room, _last_payout_text, _can_reroll())
+
+# --- Goals ladder (point 34) ---
+
+func _gen_goals() -> void:
+	_goals = []
+	var room_target: int = clamp(current_room + 1, 2, ROOMS_TOTAL + endless_level)
+	var pool: Array = [
+		{"kind": "clear_room", "desc": "Clear Room %d" % [room_target], "target": room_target, "reward": 50},
+		{"kind": "combo", "desc": "Reach combo x4", "target": 4, "reward": 40},
+		{"kind": "coins", "desc": "Collect 30 coins", "target": 30, "reward": 30},
+		{"kind": "impacts", "desc": "Land 8 impacts", "target": 8, "reward": 35},
+		{"kind": "airtime", "desc": "Fly 2.0s in one launch", "target": 20, "reward": 35},
+		{"kind": "near_miss", "desc": "Near-miss 3 hazards", "target": 3, "reward": 30},
+	]
+	# Scale targets with completed-goal count for a gentle ladder.
+	var level: float = 1.0 + float(_goals_completed) * 0.35
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = run_seed * 131 + _goals_completed * 7919
+	while _goals.size() < 3 and pool.size() > 0:
+		var pick: int = rng.randi_range(0, pool.size() - 1)
+		var g: Dictionary = pool.pop_at(pick)
+		g["target"] = max(1, int(float(g["target"]) * level))
+		g["progress"] = 0
+		g["done"] = false
+		_goals.append(g)
+
+func _check_goals() -> void:
+	var just_completed: Array = []
+	for g in _goals:
+		if g.has("done") and g.done:
+			continue
+		var done: bool = false
+		match g.kind:
+			"clear_room": done = rooms_cleared_run >= int(g.target)
+			"combo": done = style_chain >= int(g.target)
+			"coins": done = coins_run >= int(g.target)
+			"impacts": done = impacts_total >= int(g.target)
+			"airtime": done = _max_flight_single >= int(g.target)
+			"near_miss": done = _near_miss_count >= int(g.target)
+		if done:
+			g.done = true
+			_goals_completed += 1
+			var reward: int = int(g.has("reward") and g.reward or 25)
+			coins_run += reward
+			save.add_coins(reward)
+			ui.push_toast("GOAL COMPLETE", String(g.desc), NVConfig.COLORS.gold, "trophy")
+			just_completed.append(g)
+	if just_completed.size() > 0:
+		_update_hud()
+		# When all 3 are done, roll a fresh ladder.
+		var all_done: bool = true
+		for g in _goals:
+			if not g.has("done") or not g.done:
+				all_done = false
+		if all_done and _goals.size() > 0:
+			_gen_goals()
 
 func _pick_draft_cards() -> Array:
 	var eligible: Array = []
@@ -633,6 +732,12 @@ func _end_run(victory: bool) -> void:
 
 	var is_new_best: bool = save.record_run(score, rooms_cleared_run, impacts_total, coins_run, daily if daily else "", victory)
 
+	# Distance new-best celebration (point 39).
+	var dist_new_best: bool = false
+	if _distance_run > float(_best_distance):
+		_best_distance = int(_distance_run)
+		dist_new_best = true
+
 	if victory:
 		_unlock("run_clear")
 		if rooms_cleared_run >= 6 and not pit_save_used_ever:
@@ -662,6 +767,9 @@ func _end_run(victory: bool) -> void:
 		"daily": daily,
 	}
 	ui.show_game_over(_last_over_data)
+
+	if dist_new_best:
+		ui.show_banner("NEW BEST DISTANCE: %dm" % [_best_distance], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 3.0)
 
 	if not victory and not interstitial_shown:
 		interstitial_shown = true
@@ -875,6 +983,10 @@ func _update_hud() -> void:
 		"muted": audio.is_muted(),
 		"daily": daily,
 		"hint_active": "",
+		"goals": _goals,
+		"distance": _distance_run,
+		"endless": endless_mode,
+		"style_pulse": _style_pulse_timer > 0.0,
 	})
 
 # --- Presentation step ---
@@ -896,6 +1008,28 @@ func _process(delta: float) -> void:
 		var _s_speed: float = ragdoll.get_velocity().length()
 		if _s_speed > 350.0:
 			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 6, 50.0, NVConfig.COLORS.cyan, 0.1)
+
+		# Distance + flight tracking (points 33, 39).
+		_distance_run += _s_speed * delta
+		# Distance banners every 100m (1 m = 100 px).
+		while _distance_run >= _next_distance_banner * 100.0:
+			ui.show_banner("%dm" % [int(_next_distance_banner)], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 2.0)
+			_next_distance_banner += 100.0
+		# Best single-launch airtime, tenths of a second (point 33).
+		var _flight_tenths: int = int(flight_timer * 10.0)
+		if _flight_tenths > _max_flight_single:
+			_max_flight_single = _flight_tenths
+			_check_goals()
+
+	# Adaptive music intensity: more speed/combo = more layers (point 37).
+	if is_launched and not settled:
+		var _m_speed: float = ragdoll.get_velocity().length()
+		var _m_intensity: float = clampf((style_mult - 1.0) / 7.0 + clampf(_m_speed / 1000.0, 0.0, 0.5), 0.0, 1.0)
+		audio.set_music_intensity(_m_intensity)
+
+	# Combo HUD pulse (point 32).
+	if _style_pulse_timer > 0.0:
+		_style_pulse_timer -= delta
 
 	# Ambient warm dust/pollen drifting around the doll (low count, painterly).
 	_ambient_timer += delta
@@ -1084,3 +1218,31 @@ func _draw() -> void:
 		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha * 0.35))
 
 	# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
+
+	# Exit edge arrow: point toward the portal when it's off-screen (point 35).
+	if state == GameState.PLAYING and not exit_reached_this_room:
+		var screen_size: Vector2 = get_viewport_rect().size
+		var screen_center: Vector2 = screen_size * 0.5
+		var exit_screen: Vector2 = screen_center + (_room_exit + co - screen_center) * zoom
+		var margin: float = 24.0
+		var off_screen: bool = exit_screen.x < margin or exit_screen.x > screen_size.x - margin or exit_screen.y < margin or exit_screen.y > screen_size.y - margin
+		if off_screen:
+			var dir: Vector2 = (exit_screen - screen_center).normalized()
+			var edge: Vector2 = screen_center
+			if dir.x > 0:
+				edge.x = screen_size.x - margin
+			elif dir.x < 0:
+				edge.x = margin
+			if dir.y > 0:
+				edge.y = screen_size.y - margin
+			elif dir.y < 0:
+				edge.y = margin
+			var perp: Vector2 = Vector2(-dir.y, dir.x)
+			var head: Color = NVConfig.COLORS["gold"]
+			var ink: Color = NVConfig.COLORS["ink"]
+			# Arrow shaft + head (chevron), ink-outlined for painterly readability.
+			draw_line(edge - dir * 14.0, edge + dir * 14.0, head, 3.0)
+			draw_line(edge + dir * 14.0, edge + dir * 6.0 + perp * 9.0, head, 3.0)
+			draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
+			draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
+			draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
