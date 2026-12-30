@@ -254,13 +254,13 @@ static func today_string() -> String:
 	return daily_seed_string()
 
 static func get_card(id: String) -> Dictionary:
-	return CARDS.has(id) ? CARDS[id] : {}
+	return CARDS[id] if CARDS.has(id) else {}
 
 static func get_hazard(id: String) -> Dictionary:
-	return HAZARDS.has(id) ? HAZARDS[id] : {}
+	return HAZARDS[id] if HAZARDS.has(id) else {}
 
 static func get_meta(id: String) -> Dictionary:
-	return META_UPGRADES.has(id) ? META_UPGRADES[id] : {}
+	return META_UPGRADES[id] if META_UPGRADES.has(id) else {}
 
 static func get_skin(id: String) -> Dictionary:
-	return SKINS.has(id) ? SKINS[id] : {}
+	return SKINS[id] if SKINS.has(id) else {}
