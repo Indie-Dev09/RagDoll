@@ -769,7 +769,7 @@ func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: 
 	# Shadow ring while telegraphing.
 	if cyc < end_telegraph:
 		var shadow: Rect2 = Rect2(anchor.x - half.x, anchor.y + drop_dist, size.x, size.y)
-		draw_rect(shadow, Color(0.0, 0.0, 0.0, 0.4))
+		draw_rect(shadow, Color(NVConfig.COLORS["ink"], 0.4))
 		_draw_rect_outline(shadow, NVConfig.COLORS["violet"], 2.0)
 	# Block.
 	var y: float = anchor.y

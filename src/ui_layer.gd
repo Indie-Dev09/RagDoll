@@ -24,6 +24,7 @@ signal ghost_pressed()
 signal shake_pressed()
 signal flash_pressed()
 signal dots_pressed()
+signal grain_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -187,7 +188,7 @@ func show_game_over(data: Dictionary) -> void:
 
 	var by: float = stats_y + 160.0
 	add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
-	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", func(): void(): show_shop({}))
+	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", Callable(self, "show_shop").bind({}))
 	add_btn(cx - 110.0, by + 140.0, 220.0, 52.0, "TITLE", title_pressed)
 
 func show_pause(data: Dictionary = {}) -> void:
@@ -206,9 +207,11 @@ func show_pause(data: Dictionary = {}) -> void:
 	_shake = data.has("reduce_shake") and data.reduce_shake
 	_flash = data.has("reduce_flash") and data.reduce_flash
 	_dots = data.has("larger_aim_dots") and data.larger_aim_dots
+	_grain = data.has("film_grain") and data.film_grain
 	add_btn(cx - 240.0, cy + 256.0, 160.0, 52.0, _shake and "SHAKE: ON" or "SHAKE: OFF", shake_pressed)
 	add_btn(cx - 80.0, cy + 256.0, 160.0, 52.0, _flash and "FLASH: ON" or "FLASH: OFF", flash_pressed)
 	add_btn(cx + 80.0, cy + 256.0, 160.0, 52.0, _dots and "DOTS: ON" or "DOTS: OFF", dots_pressed)
+	add_btn(cx + 240.0, cy + 256.0, 160.0, 52.0, _grain and "GRAIN: ON" or "GRAIN: OFF", grain_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
@@ -275,7 +278,7 @@ func _update_shop(data: Dictionary) -> void:
 				owned and (equipped and null or Callable(self, "_on_shop_equip_skin").bind(skin.has("id") and String(skin["id"]) or "")) or Callable(self, "_on_shop_unlock_skin").bind(skin.has("id") and String(skin["id"]) or ""),
 				affordable or owned)
 	# Back button.
-	add_btn(cx - 60.0, iy + ih + 24.0, 120.0, 46.0, "BACK", func(): void(): hide_shop())
+	add_btn(cx - 60.0, iy + ih + 24.0, 120.0, 46.0, "BACK", Callable(self, "hide_shop"))
 
 func _update_shop_tab(coins: int, tab: String) -> void:
 	update_shop({"coins": coins, "tab": tab})
@@ -448,7 +451,7 @@ func _draw() -> void:
 	_draw_toasts(sz)
 	# Ad busy blocker.
 	if _ad_busy:
-		_draw_rect(Rect2(Vector2.ZERO, sz), Color(0.0, 0.0, 0.0, 0.55))
+		_draw_rect(Rect2(Vector2.ZERO, sz), Color(BG, 0.55))
 		draw_text("AD", RED, 48.0, Vector2(CENTER_X, CENTER_Y), center=true)
 
 func _draw_title(sz: Vector2) -> void:
@@ -616,7 +619,7 @@ func draw_text(text: String, color: Color, size: float, pos: Vector2, center: bo
 
 # Ink-outlined numeral for painterly HUD readability (point 31).
 func draw_text_ink(text: String, color: Color, size: float, pos: Vector2, center: bool = false, right: bool = false) -> void:
-	var ink: Color = Color(0.04, 0.04, 0.09, 1.0)
+	var ink: Color = BG
 	draw_text(text, ink, size, pos + Vector2(2.0, 2.0), center, right)
 	draw_text(text, color, size, pos, center, right)
 

@@ -34,6 +34,7 @@ var reduce_shake: bool = false
 var reduce_flash: bool = false
 var larger_aim_dots: bool = false
 var ghost_enabled: bool = false
+var film_grain: bool = true   # point 71: animated film grain toggle
 
 # Endless best distance (Batch 5, points 39/49).
 var best_distance: int = 0
@@ -63,6 +64,7 @@ func _reset_defaults() -> void:
 	reduce_flash = false
 	larger_aim_dots = false
 	ghost_enabled = false
+	film_grain = true
 	best_distance = 0
 
 func load_data() -> void:
@@ -129,6 +131,7 @@ func _apply_dict(d: Dictionary) -> void:
 	reduce_flash = bool(d.get("reduce_flash", false))
 	larger_aim_dots = bool(d.get("larger_aim_dots", false))
 	ghost_enabled = bool(d.get("ghost_enabled", false))
+	film_grain = bool(d.get("film_grain", True))
 	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
 
 func save_data() -> void:
@@ -173,6 +176,7 @@ func _to_json() -> String:
 		"reduce_flash": reduce_flash,
 		"larger_aim_dots": larger_aim_dots,
 		"ghost_enabled": ghost_enabled,
+		"film_grain": film_grain,
 		"best_distance": best_distance,
 	}
 	return JSON.stringify(d)

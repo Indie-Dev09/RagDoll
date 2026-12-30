@@ -99,7 +99,6 @@ var _camera_zoom: float = 1.0
 var _cam_prev_dir: Vector2 = Vector2.ZERO
 var _cam_overshoot: Vector2 = Vector2.ZERO
 var _cloud_time: float = 0.0
-var _film_grain: bool = true   # point 71: animated film grain (settings toggle deferred to save_data/ui owners)
 var _bird_time: float = 0.0
 var _time_of_day: float = 0.0   # 0.0 = golden hour, 1.0 = deep dusk
 var _ambient_timer: float = 0.0 # ambient particle emitter timer
@@ -193,6 +192,7 @@ func _ready() -> void:
 	ui.shake_pressed.connect(_toggle_shake)
 	ui.flash_pressed.connect(_toggle_flash)
 	ui.dots_pressed.connect(_toggle_dots)
+	ui.grain_pressed.connect(_toggle_film_grain)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -949,6 +949,7 @@ func _toggle_mute() -> void:
 			"reduce_shake": save.reduce_shake,
 			"reduce_flash": save.reduce_flash,
 			"larger_aim_dots": save.larger_aim_dots,
+		"film_grain": save.film_grain,
 		}
 
 	func _toggle_shake() -> void:
@@ -963,6 +964,11 @@ func _toggle_mute() -> void:
 
 	func _toggle_dots() -> void:
 		save.larger_aim_dots = not save.larger_aim_dots
+		save.save_data()
+		_refresh_pause()
+
+	func _toggle_film_grain() -> void:
+		save.film_grain = not save.film_grain
 		save.save_data()
 		_refresh_pause()
 
@@ -1199,7 +1205,7 @@ func _draw() -> void:
 		var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
 		var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
 		var ch: float = 44.0
-		var cloud_color: Color = Color(1.0, 1.0, 1.0, 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
+		var cloud_color: Color = Color(NVConfig.COLORS["text"], 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
 		draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
 		draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
 		draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
@@ -1213,7 +1219,7 @@ func _draw() -> void:
 		var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
 		var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
 		var bw: float = 18.0 + 6.0 * flap
-		var bird_color: Color = Color(0.15, 0.12, 0.22, 0.85)
+		var bird_color: Color = Color(NVConfig.COLORS["ink"], 0.85)
 		# Simple bird silhouette: two curved wings
 		draw_line(Vector2(bx, by), Vector2(bx - bw * 0.5, by - 6.0), bird_color, 2.0)
 		draw_line(Vector2(bx - bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
@@ -1257,7 +1263,7 @@ func _draw() -> void:
 			var sx: float = fposmod(star_rng.randi_range(0, int(sz.x)) + cam.x * 0.05, sz.x + 200.0) - 100.0
 			var sy: float = float(star_rng.randi_range(40, int(skyline_y) - 40))
 			var ss: float = float(star_rng.randi_range(1, 2))
-			draw_rect(Rect2(sx, sy, ss, ss), Color(1.0, 1.0, 1.0, star_alpha))
+			draw_rect(Rect2(sx, sy, ss, ss), Color(NVConfig.COLORS["text"], star_alpha))
 
 	# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -1266,7 +1272,7 @@ func _draw() -> void:
 		var nx: float = rng.randi_range(0, int(sz.x))
 		var ny: float = rng.randi_range(0, int(sz.y))
 		var ns: float = rng.randi_range(2, 8)
-		draw_rect(Rect2(nx, ny, ns, ns), Color(0.0, 0.0, 0.0, 0.06))
+		draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
 
 	# --- Foreground ground silhouette (fastest parallax) ---
 	var ground_off: Vector2 = cam * 0.8
@@ -1336,8 +1342,8 @@ func _draw() -> void:
 		var height_above_ground: float = 696.0 - doll_pos.y
 		var shadow_scale: float = clampf(height_above_ground / 400.0, 0.25, 1.0)
 		var shadow_alpha: float = 0.40 * shadow_scale
-		draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha))
-		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha * 0.35))
+		draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha))
+		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha * 0.35))
 
 	# Ghost of best endless run (point 46): faint dotted trace of the best path.
 	if save.ghost_enabled and _ghost_path.size() > 0 and state == GameState.PLAYING:
@@ -1379,9 +1385,9 @@ func _draw() -> void:
 			draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
 
 	# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
-	draw_rect(Rect2(Vector2.ZERO, sz), Color(0.04, 0.03, 0.07, 0.10))
-	# Point 71: animated film grain + vignette over the colour grade (grain toggleable via _film_grain).
-	if _film_grain:
+	draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
+	# Point 71: animated film grain over the colour grade (toggleable in settings, persisted via save.film_grain).
+	if save.film_grain:
 		var grain_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 		grain_rng.seed = 7 + int(_cloud_time * 30.0) % 1000
 		var grain_alpha: float = 0.035
@@ -1389,4 +1395,4 @@ func _draw() -> void:
 			var gx: float = grain_rng.randi_range(0, int(sz.x))
 			var gy: float = grain_rng.randi_range(0, int(sz.y))
 			var gw2: float = float(grain_rng.randi_range(1, 3))
-			draw_rect(Rect2(gx, gy, gw2, gw2), Color(0.0, 0.0, 0.0, grain_alpha))
+			draw_rect(Rect2(gx, gy, gw2, gw2), Color(NVConfig.COLORS["ink"], grain_alpha))
