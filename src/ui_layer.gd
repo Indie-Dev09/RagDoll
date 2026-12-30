@@ -20,6 +20,7 @@ signal shop_equip_skin(skin_id: String)
 signal pause_pressed()
 signal resume_pressed()
 signal mute_pressed()
+signal ghost_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -68,6 +69,7 @@ var _ad_busy: bool = false
 # Last chosen hover card index (draft).
 var _hover_card: int = -1
 var _muted: bool = false
+var _ghost: bool = false
 var _payout_text: String = ""
 var _title_best_score: int = 0
 var _title_coins: int = 0
@@ -180,11 +182,13 @@ func show_pause(data: Dictionary = {}) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y
 	_muted = data.has("muted") and data.muted
+	_ghost = data.has("ghost") and data.ghost
 	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 100.0), center=true)
 	add_btn(cx - 130.0, cy - 20.0, 260.0, 60.0, "RESUME", resume_pressed)
 	add_btn(cx - 130.0, cy + 52.0, 260.0, 60.0, "RESTART RUN", retry_pressed)
 	add_btn(cx - 130.0, cy + 124.0, 260.0, 60.0, "QUIT TO TITLE", title_pressed)
-	add_btn(cx - 80.0, cy + 196.0, 160.0, 52.0, muted and "UNMUTE" or "MUTE", mute_pressed)
+	add_btn(cx - 170.0, cy + 196.0, 160.0, 52.0, muted and "UNMUTE" or "MUTE", mute_pressed)
+	add_btn(cx + 10.0, cy + 196.0, 160.0, 52.0, _ghost and "GHOST: ON" or "GHOST: OFF", ghost_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"

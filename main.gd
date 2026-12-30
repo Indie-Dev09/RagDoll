@@ -120,6 +120,10 @@ var _first_10s_hook_done: bool = false
 	var _style_pulse_timer: float = 0.0
 	# Near-miss slow-mo (point 45): hazard clock slows briefly on a near miss.
 	var _slow_mo_until: float = 0.0
+	# Ghost of best endless run (point 46): recorded flight path replayed when
+	# save.ghost_enabled is true (off by default).
+	var _run_path: Array[Vector2] = []
+	var _ghost_path: Array[Vector2] = []
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -182,6 +186,7 @@ func _ready() -> void:
 	ui.pause_pressed.connect(_pause_game)
 	ui.resume_pressed.connect(_resume_game)
 	ui.mute_pressed.connect(_toggle_mute)
+	ui.ghost_pressed.connect(_toggle_ghost)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -225,6 +230,7 @@ func _new_run(daily_run: bool) -> void:
 	# Goals ladder: generate 3 starting goals.
 	_gen_goals()
 	_distance_run = 0.0
+	_run_path = []
 	_best_distance = save.best_distance  # persisted endless best (point 49)
 	_next_distance_banner = 100.0
 	_load_room(1)
@@ -754,6 +760,7 @@ func _end_run(victory: bool) -> void:
 		# Persist the endless best so it survives reloads (point 49).
 		save.best_distance = _best_distance
 		save.save_data()
+		_ghost_path = _run_path.duplicate()
 
 	if victory:
 		_unlock("run_clear")
@@ -803,7 +810,7 @@ func _pause_game() -> void:
 		return
 	state = GameState.PAUSED
 	get_tree().paused = true
-	ui.show_pause({"muted": audio.is_muted(), "room": current_room, "score": score})
+	ui.show_pause({"muted": audio.is_muted(), "room": current_room, "score": score, "ghost": save.ghost_enabled})
 
 func _resume_game() -> void:
 	if state != GameState.PAUSED:
@@ -900,6 +907,8 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 			_restart_run()
 		KEY_M:
 			_toggle_mute()
+		KEY_G:
+			_toggle_ghost()
 		# Enter / Space on title and game over are handled by ui_layer.
 
 func _toggle_mute() -> void:
@@ -908,6 +917,12 @@ func _toggle_mute() -> void:
 	if save.muted != muted:
 		save.muted = muted
 		save.save_data()
+
+	func _toggle_ghost() -> void:
+		save.ghost_enabled = not save.ghost_enabled
+		save.save_data()
+		if state == GameState.PAUSED:
+			ui.show_pause({"muted": audio.is_muted(), "room": current_room, "score": score, "ghost": save.ghost_enabled})
 
 func _on_audio_enabled_changed(enabled: bool) -> void:
 	audio.set_muted(not enabled)
@@ -1029,6 +1044,11 @@ func _process(delta: float) -> void:
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
+		# Ghost recording (point 46): trace this run's flights for the best ghost.
+		if endless_mode:
+			_run_path.push_back(ragdoll.get_center())
+			if _run_path.size() > 3000:
+				_run_path.remove_at(0)
 		# Distance banners every 100m (1 m = 100 px).
 		while _distance_run >= _next_distance_banner * 100.0:
 			ui.show_banner("%dm" % [int(_next_distance_banner)], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 2.0)
@@ -1082,6 +1102,7 @@ func _process(delta: float) -> void:
 
 func _draw() -> void:
 	var sz: Vector2 = get_viewport_rect().size
+	var center: Vector2 = sz * 0.5
 
 	# --- Camera transform: apply offset + zoom to all world drawing ---
 	var cam: Vector2 = _camera_offset
@@ -1248,6 +1269,15 @@ func _draw() -> void:
 		var shadow_alpha: float = 0.40 * shadow_scale
 		draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha))
 		draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(0.0, 0.0, 0.0, shadow_alpha * 0.35))
+
+	# Ghost of best endless run (point 46): faint dotted trace of the best path.
+	if save.ghost_enabled and _ghost_path.size() > 0 and state == GameState.PLAYING:
+		var gco: Vector2 = cam + shake_offset
+		var gcol: Color = NVConfig.COLORS["cyan"]
+		gcol.a = 0.40
+		for i in range(0, _ghost_path.size(), 6):
+			var gp: Vector2 = center + (_ghost_path[i] + gco - center) * zoom
+			draw_circle(gp, 2.0 * zoom, gcol)
 
 	# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
 
