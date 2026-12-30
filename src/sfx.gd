@@ -24,9 +24,13 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 func _ready() -> void:
 	_rng.randomize()
+	_make_pool()
+
+# Build the heavy audio buffers (streams + music) lazily after the title screen,
+# so startup memory stays low. Called from main.gd before the first run starts.
+func init() -> void:
 	_build_streams()
 	_build_music()
-	_make_pool()
 
 func _make_pool() -> void:
 	for _ in range(POOL_SIZE):
@@ -43,36 +47,32 @@ func _next_player() -> AudioStreamPlayer2D:
 	_player_idx = (_player_idx + 1) % POOL_SIZE
 	return _players[_player_idx]
 
-func _encode_s16(raw: Array) -> PackedByteArray:
-	var data: PackedByteArray = []
-	for v in raw:
-		var i: int = clampi(int(v * 32767.0), -32768, 32767)
-		data.push_back(i & 255)
-		data.push_back((i >> 8) & 255)
-	return data
-
 func _stream(rate: int, duration: float, gen: Callable) -> AudioStreamWAV:
 	var stream: AudioStreamWAV = AudioStreamWAV.new()
 	stream.format = AudioStreamWAV.FORMAT_16_BITS
 	stream.mix_rate = rate
 	stream.stereo = false
 	var n: int = int(rate * duration)
-	var raw: Array = []
+	# Pass 1: find peak without storing samples (avoids a large intermediate Variant Array).
 	var peak: float = 0.0
 	for i in range(n):
 		var t: float = float(i) / float(rate)
+		peak = max(peak, abs(float(gen.callv([t]))))
+	var gain: float = 0.9 / peak if peak > 0.0 else 1.0
+	# Pass 2: encode directly to PackedByteArray (no raw/pcm Variant Arrays).
+	var pcm: PackedByteArray = PackedByteArray()
+	pcm.resize(n * 2)
+	for i in range(n):
+		var t: float = float(i) / float(rate)
 		var v: float = float(gen.callv([t]))
-		raw.append(v)
-		peak = max(peak, abs(v))
-	var pcm: Array = []
-	if peak > 0.0:
-		var gain: float = 0.9 / peak
-		for v in raw:
-			pcm.append(clampi(int(v * gain * 32767.0), -32768, 32767))
-	else:
-		for v in raw:
-			pcm.append(int(v * 32767.0))
-	stream.data = _encode_s16(pcm)
+		var s: int
+		if peak > 0.0:
+			s = clampi(int(v * gain * 32767.0), -32768, 32767)
+		else:
+			s = clampi(int(v * 32767.0), -32768, 32767)
+		pcm[i * 2] = s & 255
+		pcm[i * 2 + 1] = (s >> 8) & 255
+	stream.data = pcm
 	return stream
 
 func _sin(t: float, f: float) -> float:
@@ -257,9 +257,9 @@ func _build_music() -> void:
 	var rate: int = MUSIC_RATE
 	var duration: float = 8.0
 	var n: int = int(rate * duration)
-	var raw: Array = []
-	var peak: float = 0.0
 	var notes: Array = [110.0, 138.6, 164.8, 196.0]
+	# Pass 1: find peak without storing samples (avoids a large intermediate Variant Array).
+	var peak: float = 0.0
 	for i in range(n):
 		var t: float = float(i) / float(rate)
 		var bar: float = floor(t / 2.0)
@@ -268,21 +268,31 @@ func _build_music() -> void:
 		var sub: float = _sin(t, 27.5) * 0.15
 		var arp: float = _sin(t, note) * 0.2 * _env(t % 2.0, 2.0, 1.0)
 		var v: float = (drone + sub + arp) * (0.5 + 0.5 * _sin(t * 0.5))
-		raw.append(v)
 		peak = max(peak, abs(v))
-	var pcm: Array = []
-	if peak > 0.0:
-		var gain: float = 0.55 / peak
-		for v in raw:
-			pcm.append(clampi(int(v * gain * 32767.0), -32768, 32767))
-	else:
-		for v in raw:
-			pcm.append(int(v * 32767.0))
+	var gain: float = 0.55 / peak if peak > 0.0 else 1.0
+	# Pass 2: encode directly to PackedByteArray (no raw/pcm Variant Arrays).
+	var pcm: PackedByteArray = PackedByteArray()
+	pcm.resize(n * 2)
+	for i in range(n):
+		var t: float = float(i) / float(rate)
+		var bar: float = floor(t / 2.0)
+		var note: float = notes[int(bar) % notes.size()]
+		var drone: float = _sin(t, 55.0) * 0.25
+		var sub: float = _sin(t, 27.5) * 0.15
+		var arp: float = _sin(t, note) * 0.2 * _env(t % 2.0, 2.0, 1.0)
+		var v: float = (drone + sub + arp) * (0.5 + 0.5 * _sin(t * 0.5))
+		var s: int
+		if peak > 0.0:
+			s = clampi(int(v * gain * 32767.0), -32768, 32767)
+		else:
+			s = clampi(int(v * 32767.0), -32768, 32767)
+		pcm[i * 2] = s & 255
+		pcm[i * 2 + 1] = (s >> 8) & 255
 	_music_stream = AudioStreamWAV.new()
 	_music_stream.format = AudioStreamWAV.FORMAT_16_BITS
 	_music_stream.mix_rate = rate
 	_music_stream.stereo = false
-	_music_stream.data = _encode_s16(pcm)
+	_music_stream.data = pcm
 	_music_player = AudioStreamPlayer2D.new()
 	_music_player.stream = _music_stream
 	_music_player.loop = true

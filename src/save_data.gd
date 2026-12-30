@@ -34,7 +34,7 @@ var reduce_shake: bool = false
 var reduce_flash: bool = false
 var larger_aim_dots: bool = false
 var ghost_enabled: bool = false
-var film_grain: bool = true   # point 71: animated film grain toggle
+var film_grain: bool = false   # point 71: animated film grain toggle (default off to save startup memory)
 
 # Endless best distance (Batch 5, points 39/49).
 var best_distance: int = 0
@@ -64,7 +64,7 @@ func _reset_defaults() -> void:
 	reduce_flash = false
 	larger_aim_dots = false
 	ghost_enabled = false
-	film_grain = true
+	film_grain = false   # point 71: animated film grain toggle (default off to save startup memory)
 	best_distance = 0
 
 func load_data() -> void:

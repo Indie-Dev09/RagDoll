@@ -12,17 +12,17 @@ extends Node2D
 class_name NVFXLayer
 
 # --- Caps (docs/CONTRACT.md, section fx_layer.gd) ---
-const CAP_PARTICLES: int = 800
-const CAP_NUMBERS: int = 90
+const CAP_PARTICLES: int = 400
+const CAP_NUMBERS: int = 60
 const CAP_RINGS: int = 48
 const CAP_BOLTS: int = 24
 const CAP_AFTERIMAGES: int = 24
-const CAP_TRAILS: int = 240
-const CAP_SPEEDLINES: int = 100
-const CAP_CONFETTI: int = 160
-const CAP_TRACK_MARKS: int = 60
-const CAP_SMOKE_PUFFS: int = 40
-const CAP_GLOSS_STREAKS: int = 30
+const CAP_TRAILS: int = 120
+const CAP_SPEEDLINES: int = 60
+const CAP_CONFETTI: int = 80
+const CAP_TRACK_MARKS: int = 40
+const CAP_SMOKE_PUFFS: int = 24
+const CAP_GLOSS_STREAKS: int = 18
 
 # --- Tuning ---
 const NUMBER_RISE_SPEED: float = 44.0   # pixels per second, upward

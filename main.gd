@@ -126,6 +126,13 @@ var _first_10s_hook_done: bool = false
 	# save.ghost_enabled is true (off by default).
 	var _run_path: Array[Vector2] = []
 	var _ghost_path: Array[Vector2] = []
+	var _audio_initialized: bool = false   # audio buffers built lazily after title
+	# Cached star positions (night sky) — generated once, reused each frame (no per-frame RNG).
+	var _star_positions: Array[Vector2] = []
+	# Cached foreground grass tufts — generated once, reused each frame (no per-frame RNG).
+	var _grass_positions: Array = []
+	# Shared RNG for per-frame _draw() randomness (avoids new RandomNumberGenerator each frame).
+	var _draw_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -209,13 +216,31 @@ func _ready() -> void:
 	_recompute_modifiers()
 	ragdoll.set_physics(_physics_cfg())
 
-		portal.boot()
+	portal.boot()
+	# Precompute static draw data once (reused each frame; no per-frame RNG allocations).
+	var _star_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	_star_rng.seed = 2026
+	for _ in range(40):
+		_star_positions.append(Vector2(_star_rng.randi_range(0, 1280), _star_rng.randi_range(40, 520)))
+	var _grass_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	_grass_rng.seed = run_seed * 131 + 777
+	for _g in range(12):
+		var _edge: bool = _grass_rng.randf() < 0.5
+		var _gx: float = _edge ? _grass_rng.randi_range(0, 70) : _grass_rng.randi_range(1210, 1280)
+		var _gh: float = float(_grass_rng.randi_range(6, 16))
+		_grass_positions.append({"x": _gx, "h": _gh, "edge": _edge})
+	_draw_rng.randomize()
+
 	ui.show_title(_title_data())
 	portal.notify_ready()
 
 # --- Run flow ---
 
 func _new_run(daily_run: bool) -> void:
+	# Build heavy audio buffers lazily after the title screen (keeps startup memory low).
+	if not _audio_initialized:
+		audio.init()
+		_audio_initialized = true
 	daily = daily_run
 	daily_key = NVConfig.daily_seed_string()
 	run_seed = daily_key.hash() if daily else Time.get_ticks_msec().to_int()
@@ -1324,22 +1349,19 @@ func _draw() -> void:
 
 	# Night stars (point 44 night keyframe; static field with slow parallax).
 	if _time_of_day > 0.75:
-		var star_rng: RandomNumberGenerator = RandomNumberGenerator.new()
-		star_rng.seed = 2026
 		var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
-		for _ in range(40):
-			var sx: float = fposmod(star_rng.randi_range(0, int(sz.x)) + cam.x * 0.05, sz.x + 200.0) - 100.0
-			var sy: float = float(star_rng.randi_range(40, int(skyline_y) - 40))
-			var ss: float = float(star_rng.randi_range(1, 2))
-			draw_rect(Rect2(sx, sy, ss, ss), Color(NVConfig.COLORS["text"], star_alpha))
+		for sp in _star_positions:
+			var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
+			var sy: float = float(sp.y)
+			draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha))
 
 	# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
-	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	rng.seed = 42 + int(_cloud_time * 2.0) % 1000
+	# Reused RNG (no per-frame allocation).
+	_draw_rng.seed = 42 + int(_cloud_time * 2.0) % 1000
 	for _ in range(24):
-		var nx: float = rng.randi_range(0, int(sz.x))
-		var ny: float = rng.randi_range(0, int(sz.y))
-		var ns: float = rng.randi_range(2, 8)
+		var nx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+		var ny: float = float(_draw_rng.randi_range(0, int(sz.y)))
+		var ns: float = float(_draw_rng.randi_range(2, 8))
 		draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
 
 	# --- Foreground ground silhouette (fastest parallax) ---
@@ -1348,26 +1370,24 @@ func _draw() -> void:
 	# Point 74: sparse foreground grass/reed silhouettes at bottom edges.
 	# Short tufts at the far left/right edges only, poking just above the ground
 	# line; drawn before the ground slab so they never cover the play area.
-	var _grass: RandomNumberGenerator = RandomNumberGenerator.new()
-	_grass.seed = run_seed * 131 + 777
 	var _sway: float = sin(_cloud_time * 1.7) * 3.0
-	for _g in range(12):
-		var _edge: bool = _grass.randf() < 0.5
-		var _gx: float = _edge ? _grass.randi_range(0, 70) : _grass.randi_range(1210, 1280)
-		var _gh: float = float(_grass.randi_range(6, 16))
-		var _glean: float = _sway + float(_g) * 0.5
+	for _gt in _grass_positions:
+		var _edge: bool = bool(_gt["edge"])
+		var _gx: float = float(_gt["x"])
+		var _gh: float = float(_gt["h"])
+		var _glean: float = _sway
 		draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean, ground_y - _gh), NVConfig.COLORS.ink, 2.0)
 		draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean * 0.5, ground_y - _gh * 0.6), NVConfig.COLORS.sunset_deep, 1.0)
 	var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
 	draw_rect(ground_rect, NVConfig.COLORS["ink"])
 	draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
 	# Point 52: fine ripple/grain detail texture on large surfaces, low alpha.
-	var r_rng: RandomNumberGenerator = RandomNumberGenerator.new()
-	r_rng.seed = 1729 + int(_cloud_time * 2.0) % 1000
+	# Reused RNG (no per-frame allocation).
+	_draw_rng.seed = 1729 + int(_cloud_time * 2.0) % 1000
 	for _ in range(16):
-		var rx: float = r_rng.randi_range(0, int(sz.x))
-		var ry: float = ground_y + r_rng.randi_range(0, 24)
-		var rs: float = float(r_rng.randi_range(1, 3))
+		var rx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+		var ry: float = ground_y + float(_draw_rng.randi_range(0, 24))
+		var rs: float = float(_draw_rng.randi_range(1, 3))
 		draw_rect(Rect2(rx, ry, rs, rs), Color(NVConfig.COLORS["ink"], 0.05))
 	# Rooftop detail on ground
 	var gw: float = 60.0
@@ -1490,11 +1510,11 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
 	# Point 71: animated film grain over the colour grade (toggleable in settings, persisted via save.film_grain).
 	if save.film_grain:
-		var grain_rng: RandomNumberGenerator = RandomNumberGenerator.new()
-		grain_rng.seed = 7 + int(_cloud_time * 30.0) % 1000
+		# Reused RNG (no per-frame allocation).
+		_draw_rng.seed = 7 + int(_cloud_time * 30.0) % 1000
 		var grain_alpha: float = 0.035
 		for _ in range(40):
-			var gx: float = grain_rng.randi_range(0, int(sz.x))
-			var gy: float = grain_rng.randi_range(0, int(sz.y))
-			var gw2: float = float(grain_rng.randi_range(1, 3))
+			var gx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+			var gy: float = float(_draw_rng.randi_range(0, int(sz.y)))
+			var gw2: float = float(_draw_rng.randi_range(1, 3))
 			draw_rect(Rect2(gx, gy, gw2, gw2), Color(NVConfig.COLORS["ink"], grain_alpha))
