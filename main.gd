@@ -614,7 +614,7 @@ func _clear_room() -> void:
 			_unlock("run_clear")
 			endless_mode = true
 			endless_level = 1
-			ui.show_banner("ENDLESS MODE UNLOCKED", GOLD, "Rooms keep getting harder", 3.0)
+			ui.show_banner("ENDLESS MODE UNLOCKED", NVConfig.COLORS.gold, "Rooms keep getting harder", 3.0)
 		else:
 			endless_level += 1
 		# Endless mode continues: draft for next room instead of ending the run.
@@ -1228,7 +1228,6 @@ func _draw() -> void:
 			var sy: float = float(star_rng.randi_range(40, int(skyline_y) - 40))
 			var ss: float = float(star_rng.randi_range(1, 2))
 			draw_rect(Rect2(sx, sy, ss, ss), Color(1.0, 1.0, 1.0, star_alpha))
-			wx += 14.0
 
 	# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
