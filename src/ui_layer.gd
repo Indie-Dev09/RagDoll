@@ -8,6 +8,7 @@ class_name NVUILayer
 
 signal play_pressed()
 signal daily_pressed()
+signal endless_pressed()
 signal shop_pressed()
 signal shop_closed()
 signal retry_pressed()
@@ -82,6 +83,8 @@ var _title_best_score: int = 0
 var _title_coins: int = 0
 var _title_daily_best: int = 0
 var _title_daily_key: String = ""
+var _title_endless_unlocked: bool = false
+var _title_endless_best: int = 0
 
 # --- Screen lifecycle ---
 
@@ -91,15 +94,25 @@ func show_title(data: Dictionary = {}) -> void:
 	_btns.clear()
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 20.0
-	add_btn(cx - 110.0, 300.0, 220.0, 56.0, "PLAY", play_pressed)
-	add_btn(cx - 130.0, 370.0, 260.0, 56.0, "DAILY GAUNTLET", daily_pressed)
-	add_btn(cx - 60.0, 440.0, 120.0, 52.0, "SHOP", shop_pressed)
-	# Mute button (top right).
+	# Title data (per-mode bests shown on the mode cards).
 	_title_best_score = data.has("best_score") and int(data["best_score"]) or 0
 	_title_coins = data.has("coins") and int(data["coins"]) or 0
 	_title_daily_best = data.has("daily_best") and int(data["daily_best"]) or 0
 	_title_daily_key = data.has("daily_key") and String(data["daily_key"]) or ""
+	_title_endless_unlocked = data.has("endless_unlocked") and data.endless_unlocked
+	_title_endless_best = data.has("endless_best") and int(data["endless_best"]) or 0
 	_muted = data.has("muted") and data.muted
+	# Three big mode cards (point 83): Rooms / Endless / Daily Seed.
+	var card_w: float = 300.0
+	var card_h: float = 280.0
+	var gap: float = 40.0
+	var total_w: float = card_w * 3.0 + gap * 2.0
+	var start_x: float = (1280.0 - total_w) / 2.0
+	var card_y: float = cy + 40.0
+	add_btn(start_x, card_y, card_w, card_h, "ROOMS", play_pressed)
+	add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", endless_pressed)
+	add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_pressed)
+	# Mute button (top right).
 	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 6.0, 48.0, 48.0, muted_icon(_muted), mute_pressed)
 
 func show_gameplay() -> void:
@@ -454,14 +467,34 @@ func _draw() -> void:
 		_draw_rect(Rect2(Vector2.ZERO, sz), Color(BG, 0.55))
 		draw_text("AD", RED, 48.0, Vector2(CENTER_X, CENTER_Y), center=true)
 
+# Draw one mode card on the title screen (point 83).
+# unlocked: when false the card is dimmed and shows a lock hint; input is still
+# guarded on the main side (_start_endless_run refuses while locked).
+func _draw_mode_card(x: float, y: float, w: float, h: float, title: String, sub: String, color: Color, unlocked: bool) -> void:
+	var panel: Rect2 = Rect2(x, y, w, h)
+	draw_rect(panel, PANEL, true, 12.0)
+	draw_rect(panel, unlocked and color or DIM, false, 3.0)
+	draw_text(title, unlocked and TEXT or DIM, 34.0, Vector2(x + w * 0.5, y + 72.0), center=true)
+	draw_text(sub, unlocked and color or DIM, 26.0, Vector2(x + w * 0.5, y + 124.0), center=true)
+	if not unlocked:
+		draw_text("LOCKED", RED, 24.0, Vector2(x + w * 0.5, y + 174.0), center=true)
+		draw_text("CLEAR ALL 8 ROOMS", DIM, 17.0, Vector2(x + w * 0.5, y + 204.0), center=true)
+
 func _draw_title(sz: Vector2) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 40.0
 	draw_text("RAGDOLL RICOCHET", TEXT, 64.0, Vector2(cx, cy - 100.0), center=true)
 	draw_text("FLICK  •  BOUNCE  •  BREAK  •  ESCAPE", DIM, 28.0, Vector2(cx, cy - 24.0), center=true)
-	draw_text("BEST  " + str(_title_best_score), VIOLET, 26.0, Vector2(cx - 150.0, cy + 40.0))
-	draw_text("COINS  " + str(_title_coins), GOLD, 26.0, Vector2(cx + 30.0, cy + 40.0))
-	draw_text("DAILY  " + _title_daily_key + "  BEST: " + str(_title_daily_best), DIM, 20.0, Vector2(cx, cy + 72.0), center=true)
+	# Three mode cards (point 83): Rooms / Endless / Daily Seed, each with its best.
+	var card_w: float = 300.0
+	var card_h: float = 280.0
+	var gap: float = 40.0
+	var total_w: float = card_w * 3.0 + gap * 2.0
+	var start_x: float = (1280.0 - total_w) / 2.0
+	var card_y: float = cy + 40.0
+	_draw_mode_card(start_x, card_y, card_w, card_h, "ROOMS", "BEST %d" % [_title_best_score], VIOLET, true)
+	_draw_mode_card(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", "BEST %dm" % [_title_endless_best], GOLD, _title_endless_unlocked)
+	_draw_mode_card(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", "BEST %d" % [_title_daily_best], DIM, true)
 	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 20.0, Vector2(cx, sz.y - 44.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:

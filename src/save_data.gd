@@ -29,6 +29,9 @@ var daily_best: Dictionary = {}
 var tutorial_seen: bool = false
 var muted: bool = false
 
+# Endless mode unlocked after first full clear (point 83).
+var endless_unlocked: bool = false
+
 # Accessibility / feel settings (Batch 5, point 48).
 var reduce_shake: bool = false
 var reduce_flash: bool = false
@@ -60,6 +63,7 @@ func _reset_defaults() -> void:
 	daily_best = {}
 	tutorial_seen = false
 	muted = false
+	endless_unlocked = false
 	reduce_shake = false
 	reduce_flash = false
 	larger_aim_dots = false
@@ -127,6 +131,7 @@ func _apply_dict(d: Dictionary) -> void:
 
 	tutorial_seen = bool(d.get("tutorial_seen", false))
 	muted = bool(d.get("muted", false))
+	endless_unlocked = bool(d.get("endless_unlocked", false))
 	reduce_shake = bool(d.get("reduce_shake", false))
 	reduce_flash = bool(d.get("reduce_flash", false))
 	larger_aim_dots = bool(d.get("larger_aim_dots", false))
@@ -172,6 +177,7 @@ func _to_json() -> String:
 		"daily_best": daily_best,
 		"tutorial_seen": tutorial_seen,
 		"muted": muted,
+		"endless_unlocked": endless_unlocked,
 		"reduce_shake": reduce_shake,
 		"reduce_flash": reduce_flash,
 		"larger_aim_dots": larger_aim_dots,

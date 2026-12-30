@@ -164,6 +164,7 @@ func _ready() -> void:
 	# --- Signal wiring (exact signatures per CONTRACT.md) ---
 	ui.play_pressed.connect(_start_run)
 	ui.daily_pressed.connect(_start_daily_run)
+	ui.endless_pressed.connect(_start_endless_run)
 	ui.shop_pressed.connect(_open_shop)
 	ui.shop_closed.connect(_close_shop)
 	ui.retry_pressed.connect(_restart_run)
@@ -288,6 +289,16 @@ func _start_daily_run() -> void:
 	if state == GameState.PLAYING:
 		return
 	_new_run(true)
+
+func _start_endless_run() -> void:
+	if state == GameState.PLAYING:
+		return
+	if not save.endless_unlocked:
+		ui.push_toast("ENDLESS LOCKED", "Clear all 8 rooms to unlock", NVConfig.COLORS.violet)
+		return
+	endless_mode = true
+	endless_level = 1
+	_new_run(false)
 
 func _load_room(index: int) -> void:
 	current_room = index
@@ -721,6 +732,8 @@ func _clear_room() -> void:
 		if not endless_mode:
 			# First time clearing all 8 rooms: win, then enter endless mode.
 			_unlock("run_clear")
+			save.endless_unlocked = true   # point 83: endless mode now open from title.
+			save.save_data()
 			endless_mode = true
 			endless_level = 1
 			ui.show_banner("ENDLESS MODE UNLOCKED", NVConfig.COLORS.gold, "Rooms keep getting harder", 3.0)
@@ -1149,6 +1162,8 @@ func _title_data() -> Dictionary:
 		"muted": audio.is_muted(),
 		"daily_best": int(save.daily_best.get(daily_key, 0)),
 		"daily_key": daily_key,
+		"endless_unlocked": save.endless_unlocked,
+		"endless_best": save.best_distance,
 		"equipped_skin": save.equipped_skin,
 	}
 
