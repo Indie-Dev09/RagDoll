@@ -783,6 +783,8 @@ func _end_run(victory: bool) -> void:
 		"reason": reason,
 		"score": score,
 		"rooms": rooms_cleared_run,
+		"distance": _distance_run,
+		"endless": endless_mode,
 		"best_flick": best_flick_run,
 		"time": run_time,
 		"coins": coins_run,

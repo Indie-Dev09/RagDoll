@@ -158,6 +158,10 @@ func show_game_over(data: Dictionary) -> void:
 	var title_color: Color = victory and GOLD or RED
 	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 130.0), center=true)
 	draw_text(reason, DIM, 30.0, Vector2(cx, cy - 70.0), center=true)
+	# Result card panel (point 47).
+	var card: Rect2 = Rect2(cx - 310.0, cy - 140.0, 620.0, 320.0)
+	draw_rect(card, PANEL, true, 10.0)
+	draw_rect(card, title_color, false, 2.0)
 
 	# Stat grid.
 	var stats_y: float = cy + 20.0
@@ -165,11 +169,15 @@ func show_game_over(data: Dictionary) -> void:
 	draw_text("ROOMS  " + str(rooms), TEXT, 28.0, Vector2(cx - 40.0, stats_y))
 	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
 	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
+	var endless: bool = data.has("endless") and data.endless
+	if endless:
+		var dist_m: int = int(floor(float(data.has("distance") and data.distance or 0.0) / 100.0))
+		draw_text("DIST  %dm" % [dist_m], GOLD, 28.0, Vector2(cx - 250.0, stats_y + 80.0))
 	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
 	draw_text("BEST  " + str(best_score), VIOLET, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
 
 	if is_new_best:
-		draw_text("NEW BEST!", GOLD, 34.0, Vector2(cx, stats_y + 90.0), center=true)
+		draw_text("NEW BEST!", GOLD, 34.0, Vector2(cx, stats_y + 115.0), center=true)
 
 	var by: float = stats_y + 160.0
 	add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
