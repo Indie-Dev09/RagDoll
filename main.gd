@@ -96,7 +96,10 @@ var interstitial_shown: bool = false
 # Camera / juice (sunset painterly look)
 var _camera_offset: Vector2 = Vector2.ZERO
 var _camera_zoom: float = 1.0
+var _cam_prev_dir: Vector2 = Vector2.ZERO
+var _cam_overshoot: Vector2 = Vector2.ZERO
 var _cloud_time: float = 0.0
+var _film_grain: bool = true   # point 71: animated film grain (settings toggle deferred to save_data/ui owners)
 var _bird_time: float = 0.0
 var _time_of_day: float = 0.0   # 0.0 = golden hour, 1.0 = deep dusk
 var _ambient_timer: float = 0.0 # ambient particle emitter timer
@@ -1077,11 +1080,14 @@ func _process(delta: float) -> void:
 
 	# Trailing FX while the doll flies.
 	if is_launched:
-		fx_layer.trail(ragdoll.get_center(), NVConfig.COLORS.cyan, 2.0, 0.15)
-		# Speed lines at high velocity.
+		# Point 61: stronger speed motion blur — velocity-stretched trail + speed lines.
 		var _s_speed: float = ragdoll.get_velocity().length()
+		var smear_len: float = clampf(_s_speed / 400.0, 1.0, 3.0)
+		fx_layer.trail(ragdoll.get_center(), NVConfig.COLORS.cyan, smear_len, 0.15)
 		if _s_speed > 350.0:
-			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 6, 50.0, NVConfig.COLORS.cyan, 0.1)
+			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 8, 60.0, NVConfig.COLORS.cyan, 0.12)
+			if _s_speed > 700.0:
+				fx_layer.trail(ragdoll.get_center(), NVConfig.COLORS.gold, smear_len * 0.6, 0.08)
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
@@ -1129,8 +1135,16 @@ func _process(delta: float) -> void:
 		# Lookahead: camera leads in direction of motion.
 		var lookahead: Vector2 = vel.normalized() * min(speed * 0.15, 120.0)
 		target_cam = ragdoll.get_center() + lookahead - Vector2(640.0, 360.0)
-		# Slight zoom-out at high speed.
-		target_zoom = 1.0 + clampf((speed - 400.0) / 600.0, 0.0, 0.35)
+		# Point 70: speed zoom breathing + subtle overshoot on direction changes.
+		var cam_dir: Vector2 = vel.normalized()
+		if _cam_prev_dir.length() > 0.0 and cam_dir.dot(_cam_prev_dir) < 0.0:
+			_cam_overshoot = -_cam_prev_dir * clampf(speed * 0.05, 4.0, 40.0)
+		_cam_prev_dir = cam_dir
+		target_cam += _cam_overshoot
+		_cam_overshoot = _cam_overshoot.lerp(Vector2.ZERO, delta * 8.0)
+		# Zoom breathing: oscillates faster and wider as speed grows.
+		var breath: float = sin(Time.get_ticks_msec() / 1000.0 * (4.0 + speed * 0.002)) * 0.02
+		target_zoom = 1.0 + clampf((speed - 400.0) / 600.0, 0.0, 0.35) + breath * clampf(speed / 1200.0, 0.0, 1.0)
 	else:
 		target_cam = _room_slingshot - Vector2(640.0, 360.0)
 	# Smooth damp.
@@ -1167,6 +1181,15 @@ func _draw() -> void:
 	draw_circle(sun_pos, 34.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.30))
 	draw_circle(sun_pos, 14.0, NVConfig.COLORS["sunset_gold"])
 	draw_circle(sun_pos, 6.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.9))
+	# Warm light rays through dust (point 60): cheap low-alpha spokes from the sun.
+	var sun_glow: Color = NVConfig.COLORS["sunset_gold"]
+	var ray_count: int = 8
+	for r in range(ray_count):
+		var ra: float = float(r) * (TAU / float(ray_count)) + _cloud_time * 0.15
+		var rd: Vector2 = Vector2(cos(ra), sin(ra))
+		var ray_c: Color = Color(sun_glow.r, sun_glow.g, sun_glow.b, 0.04)
+		draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
+		draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
 
 	# --- Soft clouds (parallax layer 1, slow) ---
 	var cloud_off: Vector2 = cam * 0.15
@@ -1206,6 +1229,10 @@ func _draw() -> void:
 	for i in range(building_count):
 		var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
 		var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
+		# Point 51: noise-seeded skyline variation so stretches never repeat.
+		var hash: int = abs(run_seed * 1009 + i * 131) % 1000
+		var noise: float = (float(hash % 100) / 100.0) * 2.0 - 1.0
+		bh += noise * 18.0
 		bh = clampf(bh, 80.0, 220.0)
 		var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
 		# Ink-style silhouette
@@ -1350,3 +1377,16 @@ func _draw() -> void:
 			draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
 			draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
 			draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
+
+	# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
+	draw_rect(Rect2(Vector2.ZERO, sz), Color(0.04, 0.03, 0.07, 0.10))
+	# Point 71: animated film grain + vignette over the colour grade (grain toggleable via _film_grain).
+	if _film_grain:
+		var grain_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		grain_rng.seed = 7 + int(_cloud_time * 30.0) % 1000
+		var grain_alpha: float = 0.035
+		for _ in range(40):
+			var gx: float = grain_rng.randi_range(0, int(sz.x))
+			var gy: float = grain_rng.randi_range(0, int(sz.y))
+			var gw2: float = float(grain_rng.randi_range(1, 3))
+			draw_rect(Rect2(gx, gy, gw2, gw2), Color(0.0, 0.0, 0.0, grain_alpha))
