@@ -87,9 +87,9 @@ func load_room(room: Dictionary) -> void:
 	if room.has("hazards"):
 		for h in room.hazards:
 			if h is Dictionary:
-				var kind: String = h.has("kind") ? String(h.kind) : ""
-				var pos: Vector2 = h.has("pos") and h.pos != null ? h.pos : Vector2.ZERO
-				var size: Vector2 = h.has("size") and h.size != null ? h.size : Vector2(32.0, 32.0)
+				var kind: String = String(h.kind) if h.has("kind") else ""
+				var pos: Vector2 = h.pos if h.has("pos") and h.pos != null else Vector2.ZERO
+				var size: Vector2 = h.size if h.has("size") and h.size != null else Vector2(32.0, 32.0)
 				_create_hazard(kind, pos, size, h)
 
 	# Exit portal at room.exit.
@@ -194,7 +194,7 @@ func _update_crushers() -> void:
 		var node: StaticBody2D = h.node
 		if not is_instance_valid(node):
 			continue
-		var anchor: Vector2 = h.has("anchor") ? h.anchor : h.pos
+		var anchor: Vector2 = h.anchor if h.has("anchor") else h.pos
 		var size: Vector2 = h.size
 		var period: float = h.period
 		if period <= 0.0:
@@ -432,8 +432,8 @@ func _create_hazard(kind: String, pos: Vector2, size: Vector2, hint: Dictionary)
 		node.collision_mask = 2
 		node.set_meta("kind", kind)
 		if kind == "laser":
-			var a: Vector2 = hint.has("a") and hint.a != null ? hint.a : pos - Vector2(0.0, size.y * 0.5)
-			var b: Vector2 = hint.has("b") and hint.b != null ? hint.b : pos + Vector2(0.0, size.y * 0.5)
+			var a: Vector2 = hint.a if hint.has("a") and hint.a != null else pos - Vector2(0.0, size.y * 0.5)
+			var b: Vector2 = hint.b if hint.has("b") and hint.b != null else pos + Vector2(0.0, size.y * 0.5)
 			var length: float = a.distance_to(b)
 			var shape: RectangleShape2D = RectangleShape2D.new()
 			shape.size = Vector2(max(length, 4.0), 6.0)
@@ -482,13 +482,13 @@ func _new_instance(kind: String, node: Node, pos: Vector2, size: Vector2, hint: 
 		"pos": pos,
 		"size": size,
 		"anchor": pos,
-		"a": hint.has("a") and hint.a != null ? hint.a : Vector2.ZERO,
-		"b": hint.has("b") and hint.b != null ? hint.b : Vector2.ZERO,
-		"period": hint.has("period") ? float(hint.period) : 0.0,
-		"phase": hint.has("phase") ? float(hint.phase) : 0.0,
-		"dir": hint.has("dir") and hint.dir != null ? hint.dir : Vector2.ZERO,
-		"speed": hint.has("speed") ? float(hint.speed) : 0.0,
-		"on_frac": hint.has("on_frac") ? float(hint.on_frac) : 0.5,
+		"a": hint.a if hint.has("a") and hint.a != null else Vector2.ZERO,
+		"b": hint.b if hint.has("b") and hint.b != null else Vector2.ZERO,
+		"period": float(hint.period) if hint.has("period") else 0.0,
+		"phase": float(hint.phase) if hint.has("phase") else 0.0,
+		"dir": hint.dir if hint.has("dir") and hint.dir != null else Vector2.ZERO,
+		"speed": float(hint.speed) if hint.has("speed") else 0.0,
+		"on_frac": float(hint.on_frac) if hint.has("on_frac") else 0.5,
 		"active": false,
 		"last_cycle": 0.0,
 		"fire_blink_until": 0.0,
@@ -515,11 +515,11 @@ func _create_exit(pos: Vector2) -> void:
 
 
 func _create_pickup(p: Dictionary) -> void:
-	var kind: String = p.has("kind") ? String(p.kind) : ""
+	var kind: String = String(p.kind) if p.has("kind") else ""
 	if kind != "coin" and kind != "gem":
 		return
-	var pos: Vector2 = p.has("pos") and p.pos != null ? p.pos : Vector2.ZERO
-	var value: int = p.has("value") ? int(p.value) : 1
+	var pos: Vector2 = p.pos if p.has("pos") and p.pos != null else Vector2.ZERO
+	var value: int = int(p.value) if p.has("value") else 1
 	var radius: float = COIN_RADIUS if kind == "coin" else GEM_RADIUS
 	var area: Area2D = Area2D.new()
 	area.position = pos
@@ -746,7 +746,7 @@ func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: 
 	if period <= 0.0:
 		period = CRUSHER_PERIOD
 	var cyc: float = fposmod(t / period + h.phase, 1.0)
-	var anchor: Vector2 = h.has("anchor") ? h.anchor : pos
+	var anchor: Vector2 = h.anchor if h.has("anchor") else pos
 	var half: Vector2 = size * 0.5
 	var drop_dist: float = size.y
 	var end_telegraph: float = CRUSHER_TELEGRAPH
@@ -785,8 +785,8 @@ func _draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Co
 	var on: bool = cyc < on_frac
 	var pre_start: float = 1.0 - LASER_PRE_BLINK / period
 	var telegraph: bool = not on and cyc >= pre_start
-	var a: Vector2 = h.has("a") and h.a != null ? h.a : pos - Vector2(0.0, size.y * 0.5)
-	var b: Vector2 = h.has("b") and h.b != null ? h.b : pos + Vector2(0.0, size.y * 0.5)
+	var a: Vector2 = h.a if h.has("a") and h.a != null else pos - Vector2(0.0, size.y * 0.5)
+	var b: Vector2 = h.b if h.has("b") and h.b != null else pos + Vector2(0.0, size.y * 0.5)
 	if telegraph:
 		_draw_dashed_line(a, b, Color(color.r, color.g, color.b, 0.5), 2.0)
 	if on:

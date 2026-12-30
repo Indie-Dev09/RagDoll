@@ -90,6 +90,7 @@ var shake: float = 0.0
 var interstitial_shown: bool = false
 
 # Screen flow
+var wipeout_reason: String = ""
 var _draft_choices: Array = []
 var _last_payout_text: String = ""
 var _last_over_data: Dictionary = {}
@@ -108,6 +109,7 @@ func _ready() -> void:
 
 	ragdoll = NVRagdoll.new()
 	world.add_child(ragdoll)   # drawn after hazards so the doll sits on top
+	hazard_layer.ragdoll_ref = ragdoll
 
 	fx_layer = NVFXLayer.new()
 	fx_layer.z_index = 5
@@ -163,10 +165,7 @@ func _ready() -> void:
 	_recompute_modifiers()
 	ragdoll.set_physics(_physics_cfg())
 
-	# Near-miss distance checks need the doll (hazard_layer has no ragdoll ref by contract).
-	hazard_layer.ragdoll_ref = ragdoll
-
-	portal.boot()
+		portal.boot()
 	ui.show_title(_title_data())
 	portal.notify_ready()
 
@@ -175,7 +174,7 @@ func _ready() -> void:
 func _new_run(daily_run: bool) -> void:
 	daily = daily_run
 	daily_key = NVConfig.daily_seed_string()
-	run_seed = daily ? daily_key.hash() : Time.get_ticks_msec().to_int()
+	run_seed = daily_key.hash() if daily else Time.get_ticks_msec().to_int()
 	score = 0
 	coins_run = 0
 	impacts_total = 0
@@ -187,6 +186,7 @@ func _new_run(daily_run: bool) -> void:
 	style_base = save.get_upgrade_level("style")
 	flicks_bonus_next = 0
 	interstitial_shown = false
+	rerolls_left = save.get_upgrade_level("reroll")
 	state = GameState.PLAYING
 	_load_room(1)
 	ui.show_gameplay()
@@ -205,7 +205,7 @@ func _start_daily_run() -> void:
 
 func _load_room(index: int) -> void:
 	current_room = index
-	var seed_value: int = daily ? daily_key.hash() : run_seed
+	var seed_value: int = daily_key.hash() if daily else run_seed
 	var room: Dictionary = NVRoomGen.generate(seed_value, index)
 	_room_slingshot = room.slingshot
 
@@ -223,10 +223,10 @@ func _load_room(index: int) -> void:
 	flight_timer = 0.0
 	flicks_used_room = 0
 	flick_impacts = 0
-	flicks_left = room.flicks + save.get_upgrade_level("flicks") + flicks_bonus_next
+	flicks_left = room.flicks + save.get_upgrade_level("flicks") + int(stacks.get("second_wind", 0)) + flicks_bonus_next
 	flicks_bonus_next = 0
 	flicks_max = flicks_left
-	pit_saves_left = save.get_upgrade_level("helmet")
+	pit_saves_left = save.get_upgrade_level("helmet") + int(stacks.get("safety_helmet", 0))
 	style_chain = style_base
 	style_timer = 0.0
 	_update_hud()
@@ -352,7 +352,7 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 		fx_layer.ring(pos, 44.0, NVConfig.COLORS.violet, 0.4)
 
 	if flicks_left <= 0:
-		_wipeout(kind == "pit" ? "void" : "danger")
+		_wipeout("void" if kind == "pit" else "danger")
 	else:
 		_update_hud()
 
@@ -368,7 +368,7 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	flick_impacts += 1
 	best_flick_run = max(best_flick_run, flick_impacts)
 
-	var base: int = int(HAZARDS.has(other_kind) ? HAZARDS[other_kind]["score"] : 20)
+	var base: int = int(HAZARDS[other_kind]["score"] if HAZARDS.has(other_kind) else 20)
 	var points: int = int(float(base) * style_mult * impact_mult)
 	if is_head:
 		points = int(float(points) * head_mult)
@@ -571,7 +571,7 @@ func _end_run(victory: bool) -> void:
 		_unlock("daily_done")
 		save.mark_daily_done(daily_key)
 
-	var reason: String = victory ? "ALL 8 ROOMS CLEARED" : wipeout_reason
+	var reason: String = "ALL 8 ROOMS CLEARED" if victory else wipeout_reason
 	_last_over_data = {
 		"victory": victory,
 		"reason": reason,
@@ -619,7 +619,7 @@ func _goto_title() -> void:
 	ui.show_title(_title_data())
 
 func _open_shop() -> void:
-	_shop_from = state == GameState.OVER ? "over" : "title"
+	_shop_from = "over" if state == GameState.OVER else "title"
 	ui.show_shop(_shop_data())
 
 func _close_shop() -> void:
@@ -854,7 +854,7 @@ func _draw() -> void:
 
 	# Rest position marker (always visible when not launched).
 	if not is_launched and state == GameState.PLAYING:
-		draw_rect(Rect2(last_rest_pos - Vector2(12, 12), Vector2(24, 24)), NVConfig.COLORS["dim"], False, 2.0)
+		draw_rect(Rect2(last_rest_pos - Vector2(12, 12), Vector2(24, 24)), NVConfig.COLORS["dim"], false, 2.0)
 		draw_circle(last_rest_pos, 4.0, NVConfig.COLORS["cyan"])
 
 	# Slingshot anchor visual (first flick anchor).

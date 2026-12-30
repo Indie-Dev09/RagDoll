@@ -1,10 +1,10 @@
 extends Control
 class_name NVUILayer
-## RAGDOLL RICOCHET — full UI layer.
-## Parent: CanvasLayer owned by main, z_index 10. Built-in font, big touch targets >= 48 px.
-## HUD in top corners only. Draws its own screens in _draw(); buttons rebuilt each frame via
-## _btns. _gui_input handles mouse/touch; _unhandled_key_input handles 1-4 / Enter / P / Esc.
-## No external assets; all vector drawing with ThemeDB.fallback_font.
+## RAGDOLL RICOCHET — full UI layer (ui agent, docs/CONTRACT.md §ui_layer.gd).
+## Parent: CanvasLayer owned by main, z_index 10. Procedural vector UI, built-in font,
+## big touch targets >= 48 px. HUD in top corners only. Draws its own screens in _draw();
+## _btns rebuilt each frame; _gui_input handles mouse/touch; _unhandled_key_input handles
+## 1-4 / Enter / P / Esc. No external assets; all vector drawing with ThemeDB.fallback_font.
 
 signal play_pressed()
 signal daily_pressed()
@@ -21,7 +21,7 @@ signal pause_pressed()
 signal resume_pressed()
 signal mute_pressed()
 
-# Palette (locked).
+# --- Palette (locked) ---
 const BG := Color("#141428")
 const PANEL := Color("#0B0B1A")
 const CYAN := Color("#35E8FF")
@@ -30,8 +30,9 @@ const RED := Color("#FF3B5C")
 const VIOLET := Color("#9B5CFF")
 const TEXT := Color("#F2F5FF")
 const DIM := Color("#8A93B8")
+const SLATE := Color("#2A2F4A")
 
-# Layout (1280x720, 24px safe margins).
+# --- Layout (1280x720, 24px safe margins) ---
 const MARGIN := 24
 const CENTER_X := 640.0
 const CENTER_Y := 360.0
@@ -45,52 +46,101 @@ var screen_name: String = "title"
 # Per-frame button rects for hit-testing.
 var _btns: Array = []
 
+# --- Animated transient state ---
+var _banner_text: String = ""
+var _banner_sub: String = ""
+var _banner_color: Color = GOLD
+var _banner_timer: float = 0.0
+var _banner_duration: float = 2.4
+
+var _hint_text: String = ""
+var _hint_timer: float = 0.0
+var _hint_duration: float = 3.0
+
+# Toasts: array of {title, desc, color, icon, timer, duration, x_offset}
+var _toasts: Array = []
+const TOAST_MAX: int = 3
+const TOAST_DURATION: float = 3.8
+
+# Ad busy blocker.
+var _ad_busy: bool = false
+
+# Last chosen hover card index (draft).
+var _hover_card: int = -1
+var _muted: bool = false
+var _payout_text: String = ""
+var _title_best_score: int = 0
+var _title_coins: int = 0
+var _title_daily_best: int = 0
+var _title_daily_key: String = ""
+
 # --- Screen lifecycle ---
 
 func show_title(data: Dictionary = {}) -> void:
 	screen_name = "title"
 	clear_btns()
-	add_btn(CENTER_X - 100.0, 280.0, 200.0, 56.0, "PLAY", play_pressed)
-	add_btn(CENTER_X - 120.0, 350.0, 240.0, 56.0, "DAILY GAUNTLET", daily_pressed)
-	add_btn(CENTER_X - 60.0, 420.0, 120.0, 56.0, "SHOP", shop_pressed)
+	_btns.clear()
+	var cx: float = CENTER_X
+	var cy: float = CENTER_Y - 20.0
+	add_btn(cx - 110.0, 300.0, 220.0, 56.0, "PLAY", play_pressed)
+	add_btn(cx - 130.0, 370.0, 260.0, 56.0, "DAILY GAUNTLET", daily_pressed)
+	add_btn(cx - 60.0, 440.0, 120.0, 52.0, "SHOP", shop_pressed)
+	# Mute button (top right).
+	_title_best_score = data.has("best_score") and int(data["best_score"]) or 0
+	_title_coins = data.has("coins") and int(data["coins"]) or 0
+	_title_daily_best = data.has("daily_best") and int(data["daily_best"]) or 0
+	_title_daily_key = data.has("daily_key") and String(data["daily_key"]) or ""
+	_muted = data.has("muted") and data.muted
+	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 6.0, 48.0, 48.0, muted_icon(_muted), mute_pressed)
 
 func show_gameplay() -> void:
 	screen_name = "gameplay"
 	clear_btns()
-	# HUD-only screen; escape/pause routed via _unhandled_key_input.
-	# Pause button top-right.
-	add_btn(SAFE_RIGHT - 110.0, SAFE_TOP + 10.0, 100.0, 44.0, "PAUSE", pause_pressed)
+	add_btn(SAFE_RIGHT - 110.0, SAFE_TOP + 8.0, 100.0, 44.0, "PAUSE", pause_pressed)
+	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 8.0, 48.0, 44.0, muted_icon(_muted), mute_pressed)
 
 func set_hud(hud: Dictionary) -> void:
 	# Update HUD labels. Called from main.gd each frame; labels drawn in _draw().
 	# hud keys: room, rooms_total, flicks, flick_max, score, style_mult, style_t,
 	#   coins, best_score, time, touch_mode, muted, daily, hint_active
-	pass
+	pass  # state is read directly from the dict each frame in _draw via _hud cache
+	_hud = hud
+
+var _hud: Dictionary = {}
 
 func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool) -> void:
 	screen_name = "draft"
+	_payout_text = payout_text
 	clear_btns()
+	var cx: float = CENTER_X
 	var card_w: float = 280.0
 	var card_h: float = 400.0
-	var gap: float = 20.0
-	var start_x: float = (1280.0 - card_w * 3.0 - gap * 2.0) / 2.0
+	var gap: float = 24.0
+	var count: float = float(choices.size())
+	var total_w: float = card_w * count + gap * (count - 1.0)
+	var start_x: float = (1280.0 - total_w) / 2.0
 	for i in range(choices.size()):
-		var x: float = start_x + (card_w + gap) * i
-		var label: String = choices[i]
-		add_card(x, 180.0, card_w, card_h, label, True)
+		var x: float = start_x + (card_w + gap) * float(i)
+		var choice: Dictionary = choices[i]
+		var label: String = String(choice["name"]) if choice.has("name") else "CARD"
+		add_card(x, 150.0, card_w, card_h, label, true, i)
+		# Reroll hint above first card.
 		if i == 0 and can_reroll:
-			# Reroll hint on first card.
-			draw_text("REROLL", CYAN, 24.0, Vector2(x + card_w - 60.0, 180.0 - 30.0), center=True)
+			add_btn(x + card_w - 56.0, 100.0, 48.0, 44.0, "RR", reroll_pressed)
+	# Reroll button (primary, bottom center).
+	if can_reroll:
+		add_btn(cx - 120.0, 620.0, 240.0, 56.0, "REROLL", reroll_pressed)
 
 func hide_draft() -> void:
 	screen_name = "gameplay"
 	clear_btns()
+	_hover_card = -1
 
 func show_game_over(data: Dictionary) -> void:
 	screen_name = "gameover"
 	clear_btns()
 	var cx: float = CENTER_X
-	var cy: float = CENTER_Y - 80.0
+	var cy: float = CENTER_Y - 60.0
 	var victory: bool = data.has("victory") and data.victory
 	var reason: String = data.has("reason") ? String(data.reason) : ""
 	var score: int = data.has("score") ? int(data.score) : 0
@@ -104,37 +154,37 @@ func show_game_over(data: Dictionary) -> void:
 
 	var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
 	var title_color: Color = victory and GOLD or RED
-	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 120.0), center=True)
-	draw_text(reason, DIM, 32.0, Vector2(cx, cy - 60.0), center=True)
+	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 130.0), center=true)
+	draw_text(reason, DIM, 30.0, Vector2(cx, cy - 70.0), center=true)
 
 	# Stat grid.
-	var stats_y: float = cy + 40.0
-	draw_text("SCORE  " + str(score), TEXT, 30.0, Vector2(cx - 260.0, stats_y))
-	draw_text("ROOMS  " + str(rooms) + "/8", TEXT, 30.0, Vector2(cx - 60.0, stats_y))
-	draw_text("BEST FLICK  " + str(best_flick), TEXT, 30.0, Vector2(cx + 140.0, stats_y))
-	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 30.0, Vector2(cx - 260.0, stats_y + 42.0))
-	draw_text("COINS  " + str(coins), GOLD, 30.0, Vector2(cx - 60.0, stats_y + 42.0))
-	draw_text("BEST  " + str(best_score), VIOLET, 30.0, Vector2(cx + 140.0, stats_y + 42.0))
+	var stats_y: float = cy + 20.0
+	draw_text("SCORE  " + str(score), TEXT, 28.0, Vector2(cx - 250.0, stats_y))
+	draw_text("ROOMS  " + str(rooms) + "/8", TEXT, 28.0, Vector2(cx - 40.0, stats_y))
+	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
+	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
+	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
+	draw_text("BEST  " + str(best_score), VIOLET, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
 
 	if is_new_best:
-		draw_text("NEW BEST!", GOLD, 34.0, Vector2(cx, stats_y + 92.0), center=True)
+		draw_text("NEW BEST!", GOLD, 34.0, Vector2(cx, stats_y + 90.0), center=true)
 
-	var by: float = stats_y + 150.0
-	add_btn(cx - 120.0, by, 240.0, 60.0, "PLAY AGAIN", func(): void(): emit_signal("retry_pressed"))
-	add_btn(cx - 100.0, by + 72.0, 200.0, 52.0, "SHOP", func(): void(): show_shop({}))
-	add_btn(cx - 100.0, by + 136.0, 200.0, 52.0, "TITLE", func(): void(): emit_signal("title_pressed"))
+	var by: float = stats_y + 160.0
+	add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
+	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", func(): void(): show_shop({}))
+	add_btn(cx - 110.0, by + 140.0, 220.0, 52.0, "TITLE", title_pressed)
 
 func show_pause(data: Dictionary = {}) -> void:
 	screen_name = "pause"
 	clear_btns()
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y
-	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 80.0), center=True)
-	add_btn(cx - 120.0, cy, 240.0, 60.0, "RESUME", func(): void(): emit_signal("resume_pressed"))
-	add_btn(cx - 120.0, cy + 72.0, 240.0, 60.0, "RESTART RUN", func(): void(): emit_signal("retry_pressed"))
-	add_btn(cx - 120.0, cy + 144.0, 240.0, 60.0, "QUIT TO TITLE", func(): void(): emit_signal("title_pressed"))
-	var muted: bool = data.has("muted") and data.muted
-	add_btn(cx - 80.0, cy + 216.0, 160.0, 52.0, muted and "UNMUTE" or "MUTE", mute_pressed)
+	_muted = data.has("muted") and data.muted
+	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 100.0), center=true)
+	add_btn(cx - 130.0, cy - 20.0, 260.0, 60.0, "RESUME", resume_pressed)
+	add_btn(cx - 130.0, cy + 52.0, 260.0, 60.0, "RESTART RUN", retry_pressed)
+	add_btn(cx - 130.0, cy + 124.0, 260.0, 60.0, "QUIT TO TITLE", title_pressed)
+	add_btn(cx - 80.0, cy + 196.0, 160.0, 52.0, muted and "UNMUTE" or "MUTE", mute_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
@@ -143,75 +193,95 @@ func hide_pause() -> void:
 func show_shop(data: Dictionary = {}) -> void:
 	screen_name = "shop"
 	clear_btns()
-	var coins: int = data.has("coins") and int(data.coins) or 0
-	var tab: String = data.has("tab") ? String(data.tab) : "upgrades"
-	_update_shop(coins, tab)
+	_update_shop(data)
 
 func update_shop(data: Dictionary) -> void:
+	if screen_name != "shop":
+		return
+	_update_shop(data)
+
+func _update_shop(data: Dictionary) -> void:
+	clear_btns()
 	var coins: int = data.has("coins") and int(data.coins) or 0
 	var tab: String = data.has("tab") ? String(data.tab) : "upgrades"
-	_update_shop(coins, tab)
-
-func _update_shop(coins: int, tab: String) -> void:
-	clear_btns()
+	var cx: float = CENTER_X
+	draw_text("STUNT SCHOOL", TEXT, 48.0, Vector2(cx, 70.0), center=true)
+	draw_text("COINS  " + str(coins), GOLD, 30.0, Vector2(cx, 118.0), center=true)
 	# Tabs.
-	var ty: float = 160.0
-	var ux: float = CENTER_X - 200.0
-	var sx: float = CENTER_X + 40.0
+	var ty: float = 168.0
+	var ux: float = cx - 150.0
+	var sx: float = cx + 10.0
 	var selected_up: bool = tab == "upgrades"
-	if selected_up:
-		add_btn(ux - 60.0, ty, 140.0, 44.0, "UPGRADES", func(): void(): null)
-	else:
-		add_btn(ux - 60.0, ty, 140.0, 44.0, "UPGRADES", func(): void(): _update_shop(coins, "upgrades"))
-	if not selected_up:
-		add_btn(sx - 60.0, ty, 140.0, 44.0, "SKINS", func(): void(): null)
-	else:
-		add_btn(sx - 60.0, ty, 140.0, 44.0, "SKINS", func(): void(): _update_shop(coins, "skins"))
-	# Items per tab.
-	var iy: float = 240.0
-	var ih: float = 80.0
+	add_btn(ux - 70.0, ty, 140.0, 46.0, "UPGRADES", selected_up ? null : Callable(self, "_update_shop_tab").bind(coins, "upgrades"))
+	add_btn(sx - 70.0, ty, 140.0, 46.0, "SKINS", not selected_up ? null : Callable(self, "_update_shop_tab").bind(coins, "skins"))
+	# Items.
+	var iy: float = 236.0
+	var ih: float = 100.0
+	var gap: float = 18.0
 	if tab == "upgrades":
-		for i in range(7):
-			var x: float = (1280.0 - (280.0 * 7.0 + 30.0 * 6.0)) / 2.0 + 30.0 + i * (280.0 + 30.0)
-			add_shop_item(x, iy + i * (ih + 10.0), 280.0, ih, "UPGRADE " + str(i + 1), coins >= 100, False, 0,
-				Callable(self, "_on_shop_buy").bind("upgrade_" + str(i)), coins >= 100)
-	elseif tab == "skins":
-		var skins: Array = ["dusty", "blaze", "frost", "bolt", "noodle"]
-		for i in range(5):
-			var x: float = (1280.0 - (280.0 * 5.0 + 30.0 * 4.0)) / 2.0 + 30.0 + i * (280.0 + 30.0)
-			var owned: bool = i == 0 or True
-			var equipped: bool = False
-			add_shop_item(x, iy + i * (ih + 10.0), 280.0, ih, "SKIN " + str(i + 1), True, equipped, owned and i or 0,
-				Callable(self, "_on_shop_unlock_skin").bind(skins[i]), owned)
+		var items: Array = data.has("items") and data.items or []
+		for i in range(items.size()):
+			var item: Dictionary = items[i]
+			var x: float = cx - 260.0 + float(i) * 180.0
+			if x > 1200.0:
+				break
+			var level: int = item.has("level") and int(item["level"]) or 0
+			var max_level: int = item.has("max_level") and int(item["max_level"]) or 0
+			var cost: int = item.has("cost") and int(item["cost"]) or 0
+			var affordable: bool = item.has("affordable") and item["affordable"] or false
+			var maxed: bool = item.has("maxed") and item["maxed"] or false
+			var name: String = item.has("name") and String(item["name"]) or "Upgrade"
+			var desc: String = item.has("desc") and String(item["desc"]) or ""
+			add_shop_item(x, iy, 160.0, ih, name, desc, level, max_level, cost, affordable, maxed,
+				Callable(self, "_on_shop_buy").bind(item.has("id") and String(item["id"]) or ""), affordable and not maxed)
+	else:
+		var skins: Array = data.has("skins") and data.skins or []
+		for i in range(skins.size()):
+			var skin: Dictionary = skins[i]
+			var x: float = cx - 220.0 + float(i) * 180.0
+			if x > 1160.0:
+				break
+			var name: String = skin.has("name") and String(skin["name"]) or "Skin"
+			var desc: String = skin.has("desc") and String(skin["desc"]) or ""
+			var cost: int = skin.has("cost") and int(skin["cost"]) or 0
+			var owned: bool = skin.has("owned") and skin["owned"] or false
+			var equipped: bool = skin.has("equipped") and skin["equipped"] or false
+			var affordable: bool = skin.has("affordable") and skin["affordable"] or false
+			add_shop_item(x, iy, 160.0, ih, name, desc, owned and 1 or 0, 1, cost, affordable, not owned,
+				owned and (equipped and null or Callable(self, "_on_shop_equip_skin").bind(skin.has("id") and String(skin["id"]) or "")) or Callable(self, "_on_shop_unlock_skin").bind(skin.has("id") and String(skin["id"]) or ""),
+				affordable or owned)
 	# Back button.
-	var by: float = iy + 5 * (ih + 10.0) + 40.0
-	add_btn((1280.0 - 120.0) / 2.0, by, 120.0, 44.0, "BACK", func(): void(): hide_shop())
+	add_btn(cx - 60.0, iy + ih + 24.0, 120.0, 46.0, "BACK", func(): void(): hide_shop())
 
-func _on_shop_buy(meta_id: String) -> void:
-	emit_signal("shop_buy", meta_id)
-
-func _on_shop_unlock_skin(skin_id: String) -> void:
-	emit_signal("shop_unlock_skin", skin_id)
+func _update_shop_tab(coins: int, tab: String) -> void:
+	update_shop({"coins": coins, "tab": tab})
 
 func hide_shop() -> void:
 	screen_name = "gameplay"
 	clear_btns()
 
 func show_banner(text: String, color: Color = GOLD, sub: String = "", duration: float = 2.4) -> void:
-	# Center-top banner drawn via _draw(); kept simple here.
-	pass
+	_banner_text = text
+	_banner_sub = sub
+	_banner_color = color
+	_banner_timer = 0.0
+	_banner_duration = duration
 
 func show_hint(text: String, duration: float = 3.0) -> void:
-	# Bottom-center pill drawn via _draw(); kept simple here.
-	pass
+	_hint_text = text
+	_hint_timer = 0.0
+	_hint_duration = duration
 
 func push_toast(title: String, desc: String, color: Color = GOLD, icon: String = "trophy") -> void:
-	# Right-edge toast drawn via _draw(); kept simple here.
-	pass
+	if _toasts.size() >= TOAST_MAX:
+		_toasts.remove_at(0)
+	var offset: float = 0.0
+	for t in _toasts:
+		offset += 80.0
+	_toasts.append({"title": title, "desc": desc, "color": color, "icon": icon, "timer": 0.0, "duration": TOAST_DURATION, "x": offset})
 
 func set_ad_busy(busy: bool) -> void:
-	# Blocks/ignores all input until false.
-	pass
+	_ad_busy = busy
 
 func get_screen() -> String:
 	return screen_name
@@ -219,39 +289,54 @@ func get_screen() -> String:
 # --- Button helpers ---
 
 func add_btn(x: float, y: float, w: float, h: float, label: String, on_press: Callable) -> void:
+	if on_press == null:
+		return
 	var rect: Rect2 = Rect2(x, y, w, h)
-	_btns.append({ "rect": rect, "label": label, "on_press": on_press })
+	_btns.append({"rect": rect, "label": label, "on_press": on_press})
 
 func clear_btns() -> void:
 	_btns.clear()
 
-func add_card(x: float, y: float, w: float, h: float, label: String, affordable: bool) -> void:
+func add_card(x: float, y: float, w: float, h: float, label: String, affordable: bool, index: int) -> void:
 	var rect: Rect2 = Rect2(x, y, w, h)
-	var idx: int = _btns.size()
-	_btns.append({ "rect": rect, "label": label, "on_press": Callable(self, "_on_card_chosen").bind(idx), "affordable": affordable })
+	_btns.append({"rect": rect, "label": label, "on_press": Callable(self, "_on_card_chosen").bind(index), "card": true, "index": index})
 
-func add_shop_item(x: float, y: float, w: float, h: float, label: String, affordable: bool, maxed: bool,
-	level: int, on_buy: Callable, can_afford: bool) -> void:
+func add_shop_item(x: float, y: float, w: float, h: float, name: String, desc: String, level: int, max_level: int, cost: int, affordable: bool, maxed: bool, on_buy: Callable, can_act: bool) -> void:
 	var rect: Rect2 = Rect2(x, y, w, h)
-	_btns.append({ "rect": rect, "label": label, "on_press": on_buy, "buy": can_afford })
+	_btns.append({"rect": rect, "label": name, "desc": desc, "level": level, "max_level": max_level, "cost": cost,
+		"affordable": affordable, "maxed": maxed, "on_press": on_buy, "can_act": can_act, "shop_item": true})
+
+# --- Muted icon (procedural) ---
+
+func muted_icon(muted: bool) -> String:
+	return muted and "MUTE" or "SOUND"
 
 # --- Input ---
 
-func _gui_input(event) -> void:
+func _gui_input(event: InputEvent) -> void:
+	if _ad_busy:
+		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var pos: Vector2 = event.position
 		for b in _btns:
-			if b.rect.has_point(pos):
+			if b.has("rect") and b.rect.has_point(pos):
+				var on_press: Callable = b.on_press
+				if on_press != null:
+					on_press.call()
+				break
+	elif event is InputEventScreenTouch and event.pressed:
+		var pos: Vector2 = event.position
+		for b in _btns:
+			if b.has("rect") and b.rect.has_point(pos):
 				var on_press: Callable = b.on_press
 				if on_press != null:
 					on_press.call()
 				break
 
-func _unhandled_key_input(event) -> void:
-	var kc: int = event.key_code
-	var pressed: bool = event.pressed
-	if not pressed:
+func _unhandled_key_input(event: InputEventKey) -> void:
+	if not event.pressed or _ad_busy:
 		return
+	var kc: int = event.key_code
 	if kc >= KEY_1 and kc <= KEY_4:
 		var idx: int = kc - KEY_1
 		emit_signal("card_chosen", idx)
@@ -281,6 +366,40 @@ func _unhandled_key_input(event) -> void:
 func _on_card_chosen(idx: int) -> void:
 	emit_signal("card_chosen", idx)
 
+func _on_shop_buy(meta_id: String) -> void:
+	emit_signal("shop_buy", meta_id)
+
+func _on_shop_unlock_skin(skin_id: String) -> void:
+	emit_signal("shop_unlock_skin", skin_id)
+
+func _on_shop_equip_skin(skin_id: String) -> void:
+	emit_signal("shop_equip_skin", skin_id)
+
+# --- Timing ---
+
+func _process(delta: float) -> void:
+	# Banner decay.
+	if _banner_timer > 0.0:
+		_banner_timer += delta
+		if _banner_timer >= _banner_duration:
+			_banner_timer = 0.0
+			_banner_text = ""
+	# Hint decay.
+	if _hint_timer > 0.0:
+		_hint_timer += delta
+		if _hint_timer >= _hint_duration:
+			_hint_timer = 0.0
+			_hint_text = ""
+	# Toasts decay.
+	var i: int = 0
+	while i < _toasts.size():
+		var t: Dictionary = _toasts[i]
+		t.timer = float(t.timer) + delta
+		if t.timer >= t.duration:
+			_toasts.remove_at(i)
+		else:
+			i += 1
+
 # --- Drawing ---
 
 func _draw() -> void:
@@ -299,44 +418,133 @@ func _draw() -> void:
 		_draw_pause(sz)
 	elif s == "shop":
 		_draw_shop(sz)
+	# Transient overlays (drawn on top of any screen).
+	_draw_banner(sz)
+	_draw_hint(sz)
+	_draw_toasts(sz)
+	# Ad busy blocker.
+	if _ad_busy:
+		_draw_rect(Rect2(Vector2.ZERO, sz), Color(0.0, 0.0, 0.0, 0.55))
+		draw_text("AD", RED, 48.0, Vector2(CENTER_X, CENTER_Y), center=true)
 
 func _draw_title(sz: Vector2) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 40.0
-	draw_text("RAGDOLL RICOCHET", TEXT, 64.0, Vector2(cx - 260.0, cy - 100.0), center=True)
-	draw_text("FLICK  •  BOUNCE  •  BREAK  •  ESCAPE", DIM, 30.0, Vector2(cx - 220.0, cy - 20.0), center=True)
-	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 22.0, Vector2(cx - 340.0, sz.y - 60.0), center=True)
+	draw_text("RAGDOLL RICOCHET", TEXT, 64.0, Vector2(cx, cy - 100.0), center=true)
+	draw_text("FLICK  •  BOUNCE  •  BREAK  •  ESCAPE", DIM, 28.0, Vector2(cx, cy - 24.0), center=true)
+	draw_text("BEST  " + str(_title_best_score), VIOLET, 26.0, Vector2(cx - 150.0, cy + 40.0))
+	draw_text("COINS  " + str(_title_coins), GOLD, 26.0, Vector2(cx + 30.0, cy + 40.0))
+	draw_text("DAILY  " + _title_daily_key + "  BEST: " + str(_title_daily_best), DIM, 20.0, Vector2(cx, cy + 72.0), center=true)
+	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 20.0, Vector2(cx, sz.y - 44.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:
-	# Top-left: coins.
+	# Top-left: room + flicks.
 	var cx: float = SAFE_LEFT
-	var cy: float = SAFE_TOP + 40.0
-	draw_text("COINS", DIM, 24.0, Vector2(cx, cy))
-	# Top-right: best score.
-	var bx: float = SAFE_RIGHT
-	draw_text("BEST", DIM, 24.0, Vector2(bx, cy), right=True)
-	# Center top: room.
-	draw_text("ROOM 1/8", TEXT, 32.0, Vector2(CENTER_X, cy), center=True)
-	# Flicks pips below room.
-	var fmax: int = 3
-	for i in range(fmax):
-		var px: float = CENTER_X - 60.0 + i * 40.0
-		draw_rect(Rect2(px, cy + 52.0, 24.0, 8.0), i < 3 and CYAN or DIM)
+	var cy: float = SAFE_TOP + 6.0
+	var room: int = _hud.has("room") and int(_hud["room"]) or 1
+	var rooms_total: int = _hud.has("rooms_total") and int(_hud["rooms_total"]) or 8
+	draw_text("ROOM %d/%d" % [room, rooms_total], TEXT, 26.0, Vector2(cx, cy))
+	# Flick pips below room.
+	var flicks: int = _hud.has("flicks") and int(_hud["flicks"]) or 3
+	var flick_max: int = _hud.has("flick_max") and int(_hud["flick_max"]) or 3
+	for i in range(flick_max):
+		var px: float = cx + float(i) * 26.0
+		var filled: bool = i < flicks
+		draw_rect(Rect2(px, cy + 34.0, 20.0, 7.0), filled and CYAN or DIM)
+	# Top-right: score + style + coins.
+	var rx: float = SAFE_RIGHT
+	var score: int = _hud.has("score") and int(_hud["score"]) or 0
+	var style_mult: float = _hud.has("style_mult") and float(_hud["style_mult"]) or 1.0
+	var coins: int = _hud.has("coins") and int(_hud["coins"]) or 0
+	var best_score: int = _hud.has("best_score") and int(_hud["best_score"]) or 0
+	draw_text("SCORE  " + str(score), TEXT, 26.0, Vector2(rx, cy), right=true)
+	var style_color: Color = style_mult >= 4.0 and GOLD or CYAN
+	draw_text("STYLE  x%d" % [int(style_mult)], style_color, 26.0, Vector2(rx, cy + 32.0), right=true)
+	draw_text("COINS  " + str(coins), GOLD, 26.0, Vector2(rx, cy + 60.0), right=true)
+	draw_text("BEST  " + str(best_score), VIOLET, 20.0, Vector2(rx, cy + 90.0), right=true)
+	# Style chain bar under style chip.
+	var style_t: float = _hud.has("style_t") and float(_hud["style_t"]) or 0.0
+	var bar_w: float = 120.0
+	draw_rect(Rect2(rx - bar_w, cy + 56.0, bar_w, 5.0), DIM)
+	draw_rect(Rect2(rx - bar_w, cy + 56.0, bar_w * clampf(style_t, 0.0, 1.0), 5.0), style_color)
+	# Time (daily).
+	var time: float = _hud.has("time") and float(_hud["time"]) or 0.0
+	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 114.0), right=true)
+	# Hint pill (bottom center).
+	if _hint_timer > 0.0 and _hint_text != "":
+		_draw_hint_pill(_hint_text)
 
 func _draw_draft(sz: Vector2) -> void:
-	draw_text("ROOM 1 CLEARED", TEXT, 48.0, Vector2(CENTER_X, 100.0), center=True)
-	draw_text("PICK A CARD", CYAN, 48.0, Vector2(CENTER_X, 160.0), center=True)
+	var cx: float = CENTER_X
+	var room: int = _hud.has("room") and int(_hud["room"]) or 1
+	draw_text("ROOM %d CLEARED" % [room], TEXT, 48.0, Vector2(cx, 70.0), center=true)
+	var payout: String = _payout_text
+	if payout != "":
+		draw_text(payout, GOLD, 26.0, Vector2(cx, 116.0), center=true)
+	draw_text("PICK A CARD", CYAN, 36.0, Vector2(cx, 154.0), center=true)
+	draw_text("1-2-3-4 pick  •  REROLL swaps", DIM, 18.0, Vector2(cx, sz.y - 40.0), center=true)
 
 func _draw_gameover(sz: Vector2) -> void:
-	draw_text("WIPEOUT", RED, 64.0, Vector2(CENTER_X, 200.0), center=True)
-	draw_text("SCORE: 0   ROOMS: 0/8", TEXT, 30.0, Vector2(CENTER_X, 300.0), center=True)
+	# Static content drawn in show_game_over; keep minimal here for dynamic values.
+	var cx: float = CENTER_X
+	var cy: float = CENTER_Y - 60.0
 
 func _draw_pause(sz: Vector2) -> void:
-	draw_text("PAUSED", TEXT, 64.0, Vector2(CENTER_X, CENTER_Y - 60.0), center=True)
+	var cx: float = CENTER_X
+	var cy: float = CENTER_Y
 
 func _draw_shop(sz: Vector2) -> void:
-	draw_text("STUNT SCHOOL", TEXT, 48.0, Vector2(CENTER_X, 120.0), center=True)
-	draw_text("COINS: 0", GOLD, 30.0, Vector2(CENTER_X, 170.0), center=True)
+	# Static content drawn in _update_shop; keep minimal here.
+	pass
+
+func _draw_banner(sz: Vector2) -> void:
+	if _banner_timer <= 0.0 or _banner_text == "":
+		return
+	var alpha: float = clampf(1.0 - (_banner_timer / _banner_duration), 0.0, 1.0)
+	var c: Color = Color(_banner_color.r, _banner_color.g, _banner_color.b, alpha)
+	var sc: Color = Color(TEXT.r, TEXT.g, TEXT.b, alpha)
+	var cx: float = CENTER_X
+	draw_text(_banner_text, c, 56.0, Vector2(cx, 120.0), center=true)
+	if _banner_sub != "":
+		draw_text(_banner_sub, sc, 26.0, Vector2(cx, 166.0), center=true)
+
+func _draw_hint(sz: Vector2) -> void:
+	if _hint_timer <= 0.0 or _hint_text == "":
+		return
+	_draw_hint_pill(_hint_text)
+
+func _draw_hint_pill(text: String) -> void:
+	var f: Font = ThemeDB.fallback_font
+	if f == null:
+		return
+	var w: float = f.get_string_size(text, 24.0).x + 40.0
+	var cx: float = CENTER_X
+	var rect: Rect2 = Rect2(cx - w * 0.5, 640.0, w, 40.0)
+	draw_rect(rect, PANEL, true, 4.0)
+	_draw_rect_outline(rect, CYAN, 2.0)
+	draw_text(text, TEXT, 24.0, Vector2(cx, 656.0), center=true)
+
+func _draw_toasts(sz: Vector2) -> void:
+	var start_y: float = 100.0
+	var i: int = 0
+	while i < _toasts.size():
+		var t: Dictionary = _toasts[i]
+		var timer: float = float(t.timer)
+		var duration: float = float(t.duration)
+		var alpha: float = 1.0
+		if timer > duration - 0.8:
+			alpha = clampf(1.0 - (timer - (duration - 0.8)) / 0.8, 0.0, 1.0)
+		var x: float = float(t.x)
+		var y: float = start_y + float(i) * 80.0
+		var c: Color = t.has("color") and t["color"] or GOLD
+		var tc: Color = Color(c.r, c.g, c.b, alpha)
+		var rect: Rect2 = Rect2(1280.0 - 320.0 + (1.0 - alpha) * 60.0, y, 296.0, 64.0)
+		draw_rect(rect, PANEL, true, 6.0)
+		_draw_rect_outline(rect, c, 2.0)
+		var icon: String = t.has("icon") and String(t["icon"]) or "trophy"
+		draw_text(icon + "  " + (t.has("title") and String(t["title"]) or ""), tc, 22.0, Vector2(rect.x + 16.0, rect.y + 10.0))
+		draw_text(t.has("desc") and String(t["desc"]) or "", Color(TEXT.r, TEXT.g, TEXT.b, alpha * 0.9), 16.0, Vector2(rect.x + 16.0, rect.y + 34.0))
+		i += 1
 
 # --- Text helpers ---
 
@@ -353,7 +561,6 @@ func draw_text(text: String, color: Color, size: float, pos: Vector2, center: bo
 	draw_string(f, Vector2(x, pos.y), text, color, -1, size)
 
 func fmt(template: String, arg: float) -> String:
-	# Minimal float formatting: "%.1f" style.
 	var s: String = str(arg)
 	var dot: int = s.find(".")
 	if dot >= 0:
@@ -364,3 +571,13 @@ func fmt(template: String, arg: float) -> String:
 	else:
 		s = s + ".0"
 	return s
+
+func _draw_rect_outline(rect: Rect2, color: Color, width: float = 1.0) -> void:
+	var tl: Vector2 = rect.position
+	var tr: Vector2 = rect.position + Vector2(rect.size.x, 0.0)
+	var bl: Vector2 = rect.position + Vector2(0.0, rect.size.y)
+	var br: Vector2 = rect.position + rect.size
+	draw_line(tl, tr, color, width)
+	draw_line(tr, br, color, width)
+	draw_line(br, bl, color, width)
+	draw_line(bl, tl, color, width)
