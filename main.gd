@@ -99,6 +99,7 @@ var _camera_zoom: float = 1.0
 var _cloud_time: float = 0.0
 var _bird_time: float = 0.0
 var _time_of_day: float = 0.0   # 0.0 = golden hour, 1.0 = deep dusk
+var _ambient_timer: float = 0.0 # ambient particle emitter timer
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -376,6 +377,7 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 # --- Contacts ---
 
 func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, other_kind: String) -> void:
+	var now: float = Time.get_ticks_msec() / 1000.0
 	if not is_launched or state != GameState.PLAYING:
 		return
 	if speed < 90.0:
@@ -397,8 +399,15 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 
 	var color: Color = _hazard_color(other_kind)
 	fx_layer.burst(pos, color, 8)
+	# Impact particles scaled by hit speed: dust puff + sparks on hard bounces.
+	if speed >= 180.0:
+		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 6, 80.0, 0.45)
+		fx_layer.spark_burst(pos, ragdoll.get_velocity(), 6, 260.0, 0.4, color)
 	fx_layer.damage_number(pos, points, color, crit=(is_head or points >= 120), label="BONK +%d" % [points])
 	fx_layer.screen_flash(NVConfig.COLORS.white, 0.1, 0.08)
+	# Hitstop: freeze sim 30-60ms on big impacts only.
+	if speed >= 200.0:
+		hitstop_until = now + clampf(speed / 2000.0, 0.03, 0.06)
 	_add_shake(4.0)
 	audio.play(_hazard_sound(other_kind), pitch=clampf(speed / 300.0, 0.7, 1.5))
 
@@ -435,12 +444,14 @@ func _on_hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 				var v: Vector2 = ragdoll.get_velocity()
 				v.y = min(v.y, -360.0 * fan_mult)
 				ragdoll.launch(v)
+				fx_layer.ring(pos, 26.0, NVConfig.COLORS.cyan, 0.25, 3.0)  # bounce pop shockwave
 				audio.play("fan")
 		"spring":
 			if is_launched:
 				var v: Vector2 = ragdoll.get_velocity()
 				v.y = -420.0 * spring_mult
 				ragdoll.launch(v)
+				fx_layer.ring(pos, 30.0, NVConfig.COLORS.gold, 0.25, 4.0)  # bounce pop shockwave
 				audio.play("spring")
 		"coin", "gem", "exit", "saw", "spikes", "crusher", "cannon", "ball", "wall", "floor":
 			pass  # handled by coin_collected / exit_reached / body_impact
@@ -852,6 +863,14 @@ func _process(delta: float) -> void:
 		if _s_speed > 350.0:
 			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 6, 50.0, NVConfig.COLORS.cyan, 0.1)
 
+	# Ambient warm dust/pollen drifting around the doll (low count, painterly).
+	_ambient_timer += delta
+	if _ambient_timer > 0.35:
+		_ambient_timer = 0.0
+		var _amb_pos: Vector2 = ragdoll.get_center() + Vector2(rand_range(-60.0, 60.0), rand_range(-60.0, 60.0))
+		var _amb_color: Color = NVConfig.COLORS["sunset_gold"].lerp(NVConfig.COLORS["sunset_pink"], randf())
+		fx_layer.ambient(_amb_pos, _amb_color, 2, 20.0, 2.0)
+
 	shake = maxf(shake - delta * 5.0, 0.0)
 
 	# --- Camera: smooth follow with lookahead + zoom at high speed ---
@@ -995,13 +1014,16 @@ func _draw() -> void:
 		var v: Vector2 = vel
 		var g: Vector2 = Vector2(0.0, PHYSICS.gravity * gravity_mult)
 		var pulse_time: float = Time.get_ticks_msec() / 1000.0
+		# Breath: color shifts cyan->gold as pull nears max power.
+		var pull_frac: float = clamp(dist / PHYSICS.max_pull, 0.0, 1.0)
+		var dot_c: Color = NVConfig.COLORS["cyan"].lerp(NVConfig.COLORS["gold"], pull_frac)
 		for i in range(14):
 			p = p + v * 0.1
 			v = v + g * 0.1 * (1.0 - 0.12 * 0.1)
 			var pulse: float = 0.7 + 0.3 * sin(pulse_time * 8.0 + float(i) * 0.5)
 			var dot_size: float = 2.5 * zoom * pulse
 			var dot_alpha: float = 0.5 + 0.5 * pulse
-			draw_circle(center + (p - center) * zoom, dot_size, Color(c.r, c.g, c.b, dot_alpha * 0.75))
+			draw_circle(center + (p - center) * zoom, dot_size, Color(dot_c.r, dot_c.g, dot_c.b, dot_alpha * 0.75))
 		draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)
 		draw_circle(center + (pull_anchor + co - center) * zoom, 6.0 * zoom, c)
 		draw_circle(center + (drag_end + co - center) * zoom, 5.0 * zoom, Color(c.r, c.g, c.b, 0.5))

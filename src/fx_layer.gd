@@ -251,6 +251,24 @@ func confetti_burst(pos: Vector2, count: int = 16, speed: float = 260.0, life: f
 		}
 		_push(_confetti, entry, CAP_CONFETTI)
 
+# Ambient particles: slow drifting dust/pollen/fireflies, warm-lit, low count.
+func ambient(pos: Vector2, color: Color = COLOR_GOLD, count: int = 3, speed: float = 25.0, life: float = 2.5) -> void:
+	for _ in range(count):
+		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, 1.0))
+		if dir.length_squared() < 0.01:
+			dir = Vector2(1.0, 0.0)
+		dir = dir.normalized()
+		var entry: Dictionary = {
+			"pos": pos,
+			"vel": dir * speed * (0.4 + randf() * 0.8),
+			"color": color,
+			"size": 1.5 * (0.7 + randf() * 0.9),
+			"age": 0.0,
+			"life": max(1.0, life * (0.8 + randf() * 0.8)),
+			"drag_mult": 0.2,
+		}
+		_push(_particles, entry, CAP_PARTICLES)
+
 func screen_flash(color: Color, alpha: float = 0.2, life: float = 0.2) -> void:
 	var entry: Dictionary = {
 		"color": color,
