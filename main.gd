@@ -187,6 +187,9 @@ func _ready() -> void:
 	ui.resume_pressed.connect(_resume_game)
 	ui.mute_pressed.connect(_toggle_mute)
 	ui.ghost_pressed.connect(_toggle_ghost)
+	ui.shake_pressed.connect(_toggle_shake)
+	ui.flash_pressed.connect(_toggle_flash)
+	ui.dots_pressed.connect(_toggle_dots)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -492,7 +495,8 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 6, 80.0, 0.45)
 		fx_layer.spark_burst(pos, ragdoll.get_velocity(), 6, 260.0, 0.4, color)
 	fx_layer.damage_number(pos, points, color, crit=(is_head or points >= 120), label="BONK +%d" % [points])
-	fx_layer.screen_flash(NVConfig.COLORS.white, 0.1, 0.08)
+	if not save.reduce_flash:
+		fx_layer.screen_flash(NVConfig.COLORS.white, 0.1, 0.08)
 	# Hitstop: freeze sim 30-60ms on big impacts only.
 	if speed >= 200.0:
 		hitstop_until = now + clampf(speed / 2000.0, 0.03, 0.06)
@@ -768,7 +772,7 @@ func _end_run(victory: bool) -> void:
 			_unlock("no_helmet")
 	else:
 		audio.play("wipeout")
-		fx_layer.screen_flash(NVConfig.COLORS.red, 0.35, 0.4)
+		fx_layer.screen_flash(NVConfig.COLORS.red, save.reduce_flash and 0.08 or 0.35, 0.4)
 		_add_shake(12.0)
 
 	if coins_run >= 100:
@@ -812,7 +816,7 @@ func _pause_game() -> void:
 		return
 	state = GameState.PAUSED
 	get_tree().paused = true
-	ui.show_pause({"muted": audio.is_muted(), "room": current_room, "score": score, "ghost": save.ghost_enabled})
+	_refresh_pause()
 
 func _resume_game() -> void:
 	if state != GameState.PAUSED:
@@ -924,7 +928,37 @@ func _toggle_mute() -> void:
 		save.ghost_enabled = not save.ghost_enabled
 		save.save_data()
 		if state == GameState.PAUSED:
-			ui.show_pause({"muted": audio.is_muted(), "room": current_room, "score": score, "ghost": save.ghost_enabled})
+			ui.show_pause(_pause_data())
+
+	func _refresh_pause() -> void:
+		if state == GameState.PAUSED:
+			ui.show_pause(_pause_data())
+
+	func _pause_data() -> Dictionary:
+		return {
+			"muted": audio.is_muted(),
+			"room": current_room,
+			"score": score,
+			"ghost": save.ghost_enabled,
+			"reduce_shake": save.reduce_shake,
+			"reduce_flash": save.reduce_flash,
+			"larger_aim_dots": save.larger_aim_dots,
+		}
+
+	func _toggle_shake() -> void:
+		save.reduce_shake = not save.reduce_shake
+		save.save_data()
+		_refresh_pause()
+
+	func _toggle_flash() -> void:
+		save.reduce_flash = not save.reduce_flash
+		save.save_data()
+		_refresh_pause()
+
+	func _toggle_dots() -> void:
+		save.larger_aim_dots = not save.larger_aim_dots
+		save.save_data()
+		_refresh_pause()
 
 func _on_audio_enabled_changed(enabled: bool) -> void:
 	audio.set_muted(not enabled)
@@ -989,6 +1023,8 @@ func _unlock(id: String) -> void:
 		ui.push_toast(title, desc, NVConfig.COLORS.gold, "trophy")
 
 func _add_shake(amt: float) -> void:
+	if save.reduce_shake:
+		amt = clampf(amt * 0.35, 0.0, 4.0)
 	shake = maxf(shake, amt)
 
 func _title_data() -> Dictionary:
@@ -1245,6 +1281,8 @@ func _draw() -> void:
 			v = v + g * 0.1 * (1.0 - 0.12 * 0.1)
 			var pulse: float = 0.7 + 0.3 * sin(pulse_time * 8.0 + float(i) * 0.5)
 			var dot_size: float = 2.5 * zoom * pulse
+			if save.larger_aim_dots:
+				dot_size *= 1.7
 			var dot_alpha: float = 0.5 + 0.5 * pulse
 			draw_circle(center + (p - center) * zoom, dot_size, Color(dot_c.r, dot_c.g, dot_c.b, dot_alpha * 0.75))
 		draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)

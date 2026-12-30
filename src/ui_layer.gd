@@ -21,6 +21,9 @@ signal pause_pressed()
 signal resume_pressed()
 signal mute_pressed()
 signal ghost_pressed()
+signal shake_pressed()
+signal flash_pressed()
+signal dots_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -70,6 +73,9 @@ var _ad_busy: bool = false
 var _hover_card: int = -1
 var _muted: bool = false
 var _ghost: bool = false
+var _shake: bool = false
+var _flash: bool = false
+var _dots: bool = false
 var _payout_text: String = ""
 var _title_best_score: int = 0
 var _title_coins: int = 0
@@ -197,6 +203,12 @@ func show_pause(data: Dictionary = {}) -> void:
 	add_btn(cx - 130.0, cy + 124.0, 260.0, 60.0, "QUIT TO TITLE", title_pressed)
 	add_btn(cx - 170.0, cy + 196.0, 160.0, 52.0, muted and "UNMUTE" or "MUTE", mute_pressed)
 	add_btn(cx + 10.0, cy + 196.0, 160.0, 52.0, _ghost and "GHOST: ON" or "GHOST: OFF", ghost_pressed)
+	_shake = data.has("reduce_shake") and data.reduce_shake
+	_flash = data.has("reduce_flash") and data.reduce_flash
+	_dots = data.has("larger_aim_dots") and data.larger_aim_dots
+	add_btn(cx - 240.0, cy + 256.0, 160.0, 52.0, _shake and "SHAKE: ON" or "SHAKE: OFF", shake_pressed)
+	add_btn(cx - 80.0, cy + 256.0, 160.0, 52.0, _flash and "FLASH: ON" or "FLASH: OFF", flash_pressed)
+	add_btn(cx + 80.0, cy + 256.0, 160.0, 52.0, _dots and "DOTS: ON" or "DOTS: OFF", dots_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
