@@ -497,6 +497,9 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	if endless:
 		var dist_m: int = int(floor(float(_hud.has("distance") and _hud["distance"] or 0.0) / 100.0))
 		draw_text("DIST  %dm" % [dist_m], GOLD, 20.0, Vector2(rx, cy + 138.0), right=true)
+		var best_dist: int = _hud.has("best_distance") and int(_hud["best_distance"]) or 0
+		if best_dist > 0:
+			draw_text("BEST  %dm" % [best_dist], VIOLET, 20.0, Vector2(rx, cy + 162.0), right=true)
 	# Hint pill (bottom center).
 	if _hint_timer > 0.0 and _hint_text != "":
 		_draw_hint_pill(_hint_text)

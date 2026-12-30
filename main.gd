@@ -118,6 +118,8 @@ var _first_10s_hook_done: bool = false
 	var _next_distance_banner: float = 100.0
 	# Combo banking pulse (point 32).
 	var _style_pulse_timer: float = 0.0
+	# Near-miss slow-mo (point 45): hazard clock slows briefly on a near miss.
+	var _slow_mo_until: float = 0.0
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -223,7 +225,7 @@ func _new_run(daily_run: bool) -> void:
 	# Goals ladder: generate 3 starting goals.
 	_gen_goals()
 	_distance_run = 0.0
-	_best_distance = 0  # session-only best distance; persistence can be added to save_data later
+	_best_distance = save.best_distance  # persisted endless best (point 49)
 	_next_distance_banner = 100.0
 	_load_room(1)
 	ui.show_gameplay()
@@ -248,8 +250,12 @@ func _load_room(index: int) -> void:
 
 	hazard_layer.load_room(room)
 	hazard_layer.reset_near_miss()
-	# Time of day drifts toward dusk as rooms progress.
-	_time_of_day = clampf(float(current_room - 1) / 12.0, 0.0, 0.85)
+	# Time of day keyframes over rooms/distance (point 44):
+	# dawn -> golden hour -> dusk -> deep night as the run pushes into endless.
+	var tod: float = clampf(float(current_room - 1) / 12.0, 0.0, 1.0)
+	if endless_mode:
+		tod = max(tod, 1.0 - 0.25 / (1.0 + float(endless_level) * 0.5))
+	_time_of_day = clampf(tod, 0.0, 0.95)
 
 	last_rest_pos = room.rest
 	_room_exit = room["exit"] if room.has("exit") else Vector2(1080.0, 100.0)
@@ -363,6 +369,11 @@ func _physics_process(delta: float) -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < hitstop_until:
 		return                          # hitstop freezes the simulation
+
+	# Restore normal speed after a near-miss slow-mo window (point 45).
+	if _slow_mo_until > 0.0 and now >= _slow_mo_until:
+		_slow_mo_until = 0.0
+		hazard_layer.time_scale(1.0)
 
 	if state == GameState.PLAYING and not get_tree().paused:
 		hazard_layer.update(delta)      # drives the deterministic room clock
@@ -534,6 +545,9 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 	style_timer = 0.0                   # keep the chain alive
 	_near_miss_count += 1
 	fx_layer.ring(pos, 26.0, NVConfig.COLORS.cyan, 0.3)
+	# Near-miss slow-mo (point 45): slow the hazard clock briefly for a cinematic dodge.
+	hazard_layer.time_scale(0.7)
+	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.45
 	_check_goals()
 	_update_hud()
 
@@ -737,6 +751,9 @@ func _end_run(victory: bool) -> void:
 	if _distance_run > float(_best_distance):
 		_best_distance = int(_distance_run)
 		dist_new_best = true
+		# Persist the endless best so it survives reloads (point 49).
+		save.best_distance = _best_distance
+		save.save_data()
 
 	if victory:
 		_unlock("run_clear")
@@ -985,6 +1002,7 @@ func _update_hud() -> void:
 		"hint_active": "",
 		"goals": _goals,
 		"distance": _distance_run,
+		"best_distance": _best_distance,
 		"endless": endless_mode,
 		"style_pulse": _style_pulse_timer > 0.0,
 	})
@@ -1070,8 +1088,11 @@ func _draw() -> void:
 	var zoom: float = _camera_zoom
 
 	# --- Gradient sky: deep indigo top -> warm orange bottom, shifts to dusk over time ---
-	var top: Color = NVConfig.COLORS["sunset_deep"].lerp(NVConfig.COLORS["ink"], _time_of_day * 0.5)
+	# Gradient sky keyframes: dawn -> golden hour -> dusk -> night (point 44).
+	var top: Color = NVConfig.COLORS["sunset_deep"].lerp(NVConfig.COLORS["ink"], _time_of_day * 0.5 + 0.35)
 	var bottom: Color = NVConfig.COLORS["sunset_orange"].lerp(NVConfig.COLORS["sunset_deep"], _time_of_day * 0.6)
+	if _time_of_day > 0.75:
+		bottom = NVConfig.COLORS["sunset_deep"].lerp(NVConfig.COLORS["ink"], clampf((_time_of_day - 0.75) / 0.25, 0.0, 1.0))
 	var band: float = 4.0
 	for y in range(0, int(sz.y) + int(band), int(band)):
 		var t: float = float(y) / float(sz.y)
@@ -1137,6 +1158,17 @@ func _draw() -> void:
 				if lit:
 					draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
 				wy += 14.0
+
+	# Night stars (point 44 night keyframe; static field with slow parallax).
+	if _time_of_day > 0.75:
+		var star_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		star_rng.seed = 2026
+		var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
+		for _ in range(40):
+			var sx: float = fposmod(star_rng.randi_range(0, int(sz.x)) + cam.x * 0.05, sz.x + 200.0) - 100.0
+			var sy: float = float(star_rng.randi_range(40, int(skyline_y) - 40))
+			var ss: float = float(star_rng.randi_range(1, 2))
+			draw_rect(Rect2(sx, sy, ss, ss), Color(1.0, 1.0, 1.0, star_alpha))
 			wx += 14.0
 
 	# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---

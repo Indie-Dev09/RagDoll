@@ -29,6 +29,15 @@ var daily_best: Dictionary = {}
 var tutorial_seen: bool = false
 var muted: bool = false
 
+# Accessibility / feel settings (Batch 5, point 48).
+var reduce_shake: bool = false
+var reduce_flash: bool = false
+var larger_aim_dots: bool = false
+var ghost_enabled: bool = false
+
+# Endless best distance (Batch 5, points 39/49).
+var best_distance: int = 0
+
 func _init() -> void:
 	_reset_defaults()
 
@@ -50,6 +59,11 @@ func _reset_defaults() -> void:
 	daily_best = {}
 	tutorial_seen = false
 	muted = false
+	reduce_shake = false
+	reduce_flash = false
+	larger_aim_dots = false
+	ghost_enabled = false
+	best_distance = 0
 
 func load_data() -> void:
 	var f: FileAccess = FileAccess.open(SAVE_PATH, FileAccess.READ)
@@ -111,6 +125,11 @@ func _apply_dict(d: Dictionary) -> void:
 
 	tutorial_seen = bool(d.get("tutorial_seen", false))
 	muted = bool(d.get("muted", false))
+	reduce_shake = bool(d.get("reduce_shake", false))
+	reduce_flash = bool(d.get("reduce_flash", false))
+	larger_aim_dots = bool(d.get("larger_aim_dots", false))
+	ghost_enabled = bool(d.get("ghost_enabled", false))
+	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -150,6 +169,11 @@ func _to_json() -> String:
 		"daily_best": daily_best,
 		"tutorial_seen": tutorial_seen,
 		"muted": muted,
+		"reduce_shake": reduce_shake,
+		"reduce_flash": reduce_flash,
+		"larger_aim_dots": larger_aim_dots,
+		"ghost_enabled": ghost_enabled,
+		"best_distance": best_distance,
 	}
 	return JSON.stringify(d)
 
