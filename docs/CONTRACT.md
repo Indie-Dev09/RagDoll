@@ -188,6 +188,7 @@ signal hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 signal near_miss(kind: String, pos: Vector2)
 signal coin_collected(kind: String, pos: Vector2, value: int)
 signal exit_reached()
+signal cannon_fired(pos: Vector2, dir: Vector2)   # point 79: cannon launches a ball; main.gd plays fuse sparks + recoil smoke
 func load_room(room: Dictionary) -> void     # clear old, build StaticBody2D colliders + Area2D sensors, start cycles at t = 0
 func clear_room() -> void
 func update(delta: float) -> void            # advance cycles, move saws, drop crushers, fire cannons, spawn balls; call from main._process
@@ -200,7 +201,7 @@ Implementation notes:
 - Hazards use `StaticBody2D` or `AnimatableBody2D` with collision layer 1, mask 2 (ragdoll layer 2, mask 1). `hazard_contact` fires from body contacts or from Area2D overlap for zones (fan, Lazer, exit, coins). For cannon balls and pushers, use `AnimatableBody2D` so they can push the ragdoll.
 - Ragdoll bodies carry meta `kind = "ragdoll"`; walls `kind = "wall"`; floor `kind = "floor"`; hazards `kind = <hazard id>`; so `ragdoll.body_impact` can read `other.get_meta("kind", "wall")`.
 - Coins and gem are `Area2D` sensors on layer 3 mask 2 (detect ragdoll), collected once then hidden. Exit is `Area2D` layer 3 mask 2 emitting `exit_reached`.
-- Cannon: every `period` seconds spawns an `AnimatableBody2D` ball (r=14) at `pos` with velocity `dir * speed` (240 px/s); max 4 balls per cannon alive; despawn at bounds. `hazard_contact("ball", ...)` on hit and on wall hit.
+- Cannon: every `period` seconds spawns an `AnimatableBody2D` ball (r=14) at `pos` with velocity `dir * speed` (240 px/s); max 4 balls per cannon alive; despawn at bounds. `hazard_contact("ball", ...)` on hit and on wall hit. Firing also emits `cannon_fired(pos, dir)` so main.gd can spawn fuse sparks and recoil smoke (point 79).
 - Saw: moves between `a` and `b` (ping-pong with `speed`). Crusher: `y(t)` drops in 0.12 s at phase, holds 0.15 s, retracts 0.5 s, period 2.6 s; a telegraph shadow ring is drawn in `_draw()` before the drop. Laser: on when `fposmod(t / period + phase, 1.0) < on_frac`; draw blink 0.25 s before on. Spikes/springs/fan/pit are static zones/visuals.
 - **Determinism:** all cycles derive from an internal room clock `t_sec` advanced by `update(delta)`; no wall clock, no internal RNG except for cosmetic particles. `t_sec` resets to 0 on `load_room`.
 - Draw all hazards in `_draw()` with the palette (red for spikes/saw/cannon/ball/crusher, violet for laser/pit, cyan for fan, gold for spring/exit, slate for walls/floor). Add glow halos. Use `queue_redraw()` from `update()`.

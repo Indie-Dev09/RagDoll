@@ -18,6 +18,7 @@ signal hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 signal near_miss(kind: String, pos: Vector2)
 signal coin_collected(kind: String, pos: Vector2, value: int)
 signal exit_reached()
+signal cannon_fired(pos: Vector2, dir: Vector2)   # point 79: emitted when a cannon launches a ball
 
 # --- Viewport and locked timing constants ---
 const VIEWPORT_SIZE: Vector2 = Vector2(1280.0, 720.0)
@@ -287,6 +288,7 @@ func _update_cannons() -> void:
 			continue
 		_spawn_ball(h)
 		h.fire_blink_until = t_sec + MUZZLE_BLINK
+		emit_signal("cannon_fired", h.pos, h.dir)   # point 79: fuse sparks + recoil smoke handled by main.gd
 
 
 func _spawn_ball(h: Dictionary) -> void:

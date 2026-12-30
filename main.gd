@@ -173,6 +173,7 @@ func _ready() -> void:
 	hazard_layer.near_miss.connect(_on_near_miss)
 	hazard_layer.coin_collected.connect(_on_coin_collected)
 	hazard_layer.exit_reached.connect(_on_exit_reached)
+	hazard_layer.cannon_fired.connect(_on_cannon_fired)   # point 79
 
 	ui.play_pressed.connect(_start_run)
 	ui.daily_pressed.connect(_start_daily_run)
@@ -596,6 +597,20 @@ func _on_exit_reached() -> void:
 		settled = true
 		ragdoll.freeze_at_rest()
 		_clear_room()
+
+# Point 79: cannon fuse sparks + recoil smoke puff on fire.
+# Point 81: dim the muzzle flash when reduce_flash is on.
+func _on_cannon_fired(pos: Vector2, dir: Vector2) -> void:
+	var d: Vector2 = dir
+	if d.length_squared() < 0.001:
+		d = Vector2(1.0, 0.0)
+	d = d.normalized()
+	var muzzle: Vector2 = pos + d * 16.0
+	var dimmed: bool = save.reduce_flash
+	fx_layer.spark_burst(muzzle, d, count=(3 if dimmed else 6), speed=260.0,
+	                     color=NVConfig.COLORS.gold)
+	fx_layer.smoke_puff(muzzle, radius=(12.0 if dimmed else 18.0),
+	                    color=NVConfig.COLORS.slate, life=0.6)
 
 func _clear_room() -> void:
 	state = GameState.DRAFT
