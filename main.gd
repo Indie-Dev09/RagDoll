@@ -238,6 +238,10 @@ var _buffered_restart: bool = false
 var _coyote_until: float = 0.0        # grace after settling to still re-aim / nudge
 var _run_start_time: float = 0.0      # first-10-seconds hook clock
 var _first_10s_hook_done: bool = false
+# Point 151: ghost hand fade after first launch (room 1, first time only).
+var _hand_fade_start: float = 0.0
+var _hand_fade_until: float = 0.0
+var _hand_fade_duration: float = 1.0
 
 	var _room_exit: Vector2 = Vector2.ZERO
 	# Goals ladder (point 34): 3 active goals per run.
@@ -333,6 +337,7 @@ func _ready() -> void:
 	ui.double_coins_pressed.connect(_on_double_coins_pressed)
 	ui.daily_bonus_pressed.connect(_on_daily_bonus_pressed)
 	ui.coach_mark_done.connect(_on_coach_mark_done)
+	ui.share_pressed.connect(_on_share_pressed)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -666,10 +671,14 @@ func _try_launch() -> void:
 	if flicks_used_room == 0:
 		save.funnel_first_flick += 1
 		save.save_data()
-	# Point 82: dismiss the teach-by-playing ghost hand on the first launch.
+	# Point 82: dismiss the teach-by-playing ghost hand on the first launch with a fade.
 	if current_room == 1 and not save.tutorial_seen:
 		save.tutorial_seen = true
 		save.save_data()
+		# Point 151: fade the ghost hand out over 1s after first launch instead of instant vanish.
+		var _now_fade: float = Time.get_ticks_msec() / 1000.0
+		_hand_fade_start = _now_fade
+		_hand_fade_until = _now_fade + 1.0
 	var dir: Vector2 = pull
 	if dir.length() > 0.0:
 		dir = dir.normalized()
@@ -757,6 +766,14 @@ func _physics_process(delta: float) -> void:
 		_slow_mo_until = 0.0
 		hazard_layer.time_scale(1.0)
 
+	# Point 156: slow-mo last-life falling — brief slow motion when on the
+	# last flick and falling, so the player has a moment to react.
+	if flicks_left <= 1 and is_launched and not settled and _slow_mo_until <= 0.0:
+		var _fall_vel: Vector2 = ragdoll.get_velocity()
+		if _fall_vel.y > 60.0:
+			_slow_mo_until = now + 0.6
+			hazard_layer.time_scale(0.5)
+
 	if state == GameState.PLAYING and not get_tree().paused:
 		hazard_layer.update(delta)      # drives the deterministic room clock
 
@@ -823,7 +840,7 @@ func _on_settled() -> void:
 		fx_layer.damage_number(ragdoll.get_center(), _bank, NVConfig.COLORS.gold, label="BANKED +%d" % [_bank])
 		ui.show_banner("COMBO BANKED", NVConfig.COLORS.gold, "Safe points", 1.8)
 
-		# Point 77: landing grade popup (Perfect/Good) with scale-pop text.
+		# Point 77: landing grade popup (Perfect/Good/Rough) with scale-pop text.
 		var _grade: String = ""
 		var _grade_c: Color = NVConfig.COLORS.text
 		if _land_speed < 60.0:
@@ -832,8 +849,18 @@ func _on_settled() -> void:
 		elif _land_speed < 140.0:
 			_grade = "GOOD"
 			_grade_c = NVConfig.COLORS.gold
+		else:
+			_grade = "ROUGH"
+			_grade_c = NVConfig.COLORS.red
 		if _grade != "":
 			fx_layer.damage_number(ragdoll.get_center(), 0, _grade_c, true, label=_grade)
+			# Point 152: landing ring burst per grade (Perfect cyan, Good gold, Rough red).
+			if not save.reduce_motion:
+				var _ring_r: float = 28.0 if _grade == "PERFECT" else (34.0 if _grade == "GOOD" else 44.0)
+				var _ring_w: float = 4.0 if _grade != "ROUGH" else 6.0
+				fx_layer.ring(ragdoll.get_center(), _ring_r, _grade_c, 0.3, _ring_w)
+				if _grade == "ROUGH":
+					fx_layer.burst(ragdoll.get_center(), _grade_c, 10, 220.0, 0.5, 4.0)
 
 	if flick_impacts >= 6:
 		_unlock("pinball")
@@ -1788,6 +1815,12 @@ func _on_double_coins_pressed() -> void:
 		ui.push_toast("DOUBLE COINS", "Run coins doubled!", NVConfig.COLORS.gold, "trophy")
 		_update_hud()
 
+# Point 158: share score — copy seed+score to clipboard.
+func _on_share_pressed() -> void:
+	var _seed: String = weekly_key if weekly else (daily_key if daily else str(run_seed))
+	var _msg: String = "Ragdoll Ricochet — score %d (seed %s)" % [score, _seed]
+	portal.share(_msg)
+
 # Point 141: first-10-seconds guided room — show drag cue, ricochet target, Nice bounce.
 func _on_coach_mark_done(mark: String) -> void:
 	if mark == "drag":
@@ -2558,25 +2591,33 @@ func _draw() -> void:
 			draw_circle(center + (_room_slingshot + co - center) * zoom, 6.0 * zoom, NVConfig.COLORS["white"])
 
 			# Point 82: teach-by-playing ghost hand + arrow, room 1, first time only.
-			# Shows drag-then-release visually with no text walls; dismissed on first launch.
-			if not save.tutorial_seen and current_room == 1 and state == GameState.PLAYING and not is_launched and not dragging:
+			# Shows drag-then-release visually with no text walls; fades out after first launch (point 151).
+			var _now: float = Time.get_ticks_msec() / 1000.0
+			if ((not save.tutorial_seen) or (_hand_fade_until > 0.0 and _now < _hand_fade_until)) and current_room == 1 and state == GameState.PLAYING and not is_launched and not dragging:
 				var _t: float = _cloud_time
 				var _pulse: float = 0.7 + 0.3 * sin(_t * 4.0)
 				var _hand: Vector2 = center + (_room_slingshot + co - center) * zoom
+				# Fade alpha: full while unseen, decays to zero over _hand_fade_duration after first launch.
+				var _fade_alpha: float = 1.0
+				if _hand_fade_until > 0.0 and _now >= _hand_fade_start:
+					_fade_alpha = clampf(1.0 - (_now - _hand_fade_start) / _hand_fade_duration, 0.0, 1.0)
+				var _cyan_f: Color = Color(NVConfig.COLORS["cyan"].r, NVConfig.COLORS["cyan"].g, NVConfig.COLORS["cyan"].b, NVConfig.COLORS["cyan"].a * _fade_alpha)
+				var _white_f: Color = Color(NVConfig.COLORS["white"].r, NVConfig.COLORS["white"].g, NVConfig.COLORS["white"].b, _fade_alpha)
+				var _gold_f: Color = Color(NVConfig.COLORS["gold"].r, NVConfig.COLORS["gold"].g, NVConfig.COLORS["gold"].b, _fade_alpha)
 				# Ghost hand (palm + fingertip).
-				draw_circle(_hand, 11.0 * zoom, NVConfig.COLORS["cyan"])
-				draw_circle(_hand, 7.0 * zoom, NVConfig.COLORS["white"])
+				draw_circle(_hand, 11.0 * zoom, _cyan_f)
+				draw_circle(_hand, 7.0 * zoom, _white_f)
 				# Pulsing hint ring around the hand.
-				draw_circle(_hand, 18.0 * _pulse * zoom, Color(NVConfig.COLORS["cyan"].r, NVConfig.COLORS["cyan"].g, NVConfig.COLORS["cyan"].b, 0.5))
+				draw_circle(_hand, 18.0 * _pulse * zoom, Color(_cyan_f.r, _cyan_f.g, _cyan_f.b, 0.5 * _fade_alpha))
 				# Release arrow pointing toward the exit.
 				var _to_exit: Vector2 = (_room_exit - _room_slingshot)
 				if _to_exit.length() > 0.0:
 					_to_exit = _to_exit.normalized()
 				var _arrow_end: Vector2 = _hand + _to_exit * 90.0 * zoom
-				draw_line(_hand, _arrow_end, NVConfig.COLORS["gold"], 3.0 * zoom)
+				draw_line(_hand, _arrow_end, _gold_f, 3.0 * zoom)
 				var _perp: Vector2 = Vector2(-_to_exit.y, _to_exit.x)
-				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 + _perp * 9.0, NVConfig.COLORS["gold"], 3.0 * zoom)
-				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 - _perp * 9.0, NVConfig.COLORS["gold"], 3.0 * zoom)
+				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 + _perp * 9.0, _gold_f, 3.0 * zoom)
+				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 - _perp * 9.0, _gold_f, 3.0 * zoom)
 		# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
 		if is_launched:
 			var doll_pos: Vector2 = ragdoll.get_center()

@@ -79,6 +79,13 @@ func vibrate(millis: int) -> void:
 		return
 	_eval("(window.navigator && window.navigator.vibrate) ? (window.navigator.vibrate(%d), 1) : 0" % [millis])
 
+# Point 158: share score — copies seed+score to clipboard (or triggers portal share).
+func share(text: String) -> void:
+	if not _web:
+		return
+	var js_text: String = text.replace("\"", "\\\"")
+	_eval("(window.NVJS && window.NVJS.share) ? window.NVJS.share(\"%s\") : 0" % [js_text])
+
 func is_ad_busy() -> bool:
 	return _ad_busy
 

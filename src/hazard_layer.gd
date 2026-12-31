@@ -42,7 +42,8 @@ const CRUSHER_RETRACT: float = 0.5
 # Laser cycle in seconds: on window, then off, with a pre-blink before on.
 const LASER_PERIOD: float = 2.4
 const LASER_ON_FRAC: float = 0.5
-const LASER_PRE_BLINK: float = 0.25
+# Point 155: telegraph flash 0.3s before laser activation (was 0.25).
+const LASER_PRE_BLINK: float = 0.3
 
 const MUZZLE_BLINK: float = 0.1
 const EXIT_RADIUS: float = 20.0
@@ -84,6 +85,8 @@ func set_high_contrast(enabled: bool) -> void:
 var _near_miss_done: Dictionary = {}
 var _consumed: Dictionary = {}
 var _exit_emitted: bool = false
+# Point 160: cached saw-tooth points to avoid per-frame PackedVector2Array allocation.
+var _saw_teeth_cache: PackedVector2Array = PackedVector2Array()
 
 
 # -----------------------------------------------------------------------
@@ -736,13 +739,14 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			draw_circle(pos, r * 1.1, glow)
 			# Ink outline.
 			draw_circle(pos, r * 1.1, NVConfig.COLORS["ink"], false, 2.0)
+			# Point 160: reuse cached array to avoid per-frame PackedVector2Array allocation.
+			_saw_teeth_cache.clear()
 			var teeth: int = 10
-			var pts: PackedVector2Array = PackedVector2Array()
 			for i in range(teeth * 2):
 				var ang: float = float(i) / float(teeth * 2) * TAU + t * 6.0
 				var rr: float = r if i % 2 == 0 else r * 0.55
-				pts.append(pos + Vector2(cos(ang), sin(ang)) * rr)
-			draw_polyline(pts, color, 2.0, true)
+				_saw_teeth_cache.append(pos + Vector2(cos(ang), sin(ang)) * rr)
+			draw_polyline(_saw_teeth_cache, color, 2.0, true)
 			draw_circle(pos, r * 0.3, color)
 			# Bolt detail on saw hub (point 63).
 			var bolt_c: Color = Color(NVConfig.COLORS["ink"], 0.7)
@@ -891,7 +895,9 @@ func _draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Co
 	var a: Vector2 = h.a if h.has("a") and h.a != null else pos - Vector2(0.0, size.y * 0.5)
 	var b: Vector2 = h.b if h.has("b") and h.b != null else pos + Vector2(0.0, size.y * 0.5)
 	if telegraph:
-		_draw_dashed_line(a, b, Color(color.r, color.g, color.b, 0.5), 2.0)
+		# Point 155: flash pulse 0.3s before laser turns on.
+		var _pulse: float = 0.5 + 0.5 * sin(t * 12.0)
+		_draw_dashed_line(a, b, Color(color.r, color.g, color.b, 0.5 + 0.3 * _pulse), 2.0)
 	if on:
 		draw_line(a, b, color, 4.0)
 		draw_line(a, b, Color(color.r, color.g, color.b, 0.35), 8.0)

@@ -472,6 +472,31 @@ window.NVJS = (function () {
 		} catch (e) {}
 	}
 
+	// Point 158: share score — copy seed+score to clipboard.
+	function share(text) {
+		try {
+			if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+				navigator.clipboard.writeText(text);
+				return 1;
+			}
+		} catch (e) {}
+		// Fallback: select a hidden input.
+		try {
+			var tb = document.createElement('textarea');
+			tb.value = text;
+			tb.style.position = 'fixed';
+			tb.style.left = '-9999px';
+			tb.style.top = '-9999px';
+			document.body.appendChild(tb);
+			tb.focus();
+			tb.select();
+			document.execCommand('copy');
+			document.body.removeChild(tb);
+			return 1;
+		} catch (e) {}
+		return 0;
+	}
+
 	window.addEventListener('pointerdown', function () { focusCanvas(); }, { passive: true });
 	document.addEventListener('keydown', function (e) {
 		var k = e.key;
@@ -516,6 +541,7 @@ window.NVJS = (function () {
 		showInterstitial: showInterstitial,
 		openFullscreen: openFullscreen,
 		focusCanvas: focusCanvas,
+		share: share,
 		onSignal: null,
 	};
 })();

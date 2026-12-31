@@ -52,6 +52,8 @@ signal undo_pressed()
 signal daily_bonus_pressed()
 # Point 142: coach mark completed by player action.
 signal coach_mark_done(mark: String)
+# Point 158: share score — copy seed+score to clipboard.
+signal share_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -391,6 +393,8 @@ func show_game_over(data: Dictionary) -> void:
 	# Point 137: rewarded double-coins button — once per run, supported-guarded.
 	if data.has("double_coins_ok") and data.double_coins_ok:
 		add_btn(cx - 110.0, by + 204.0, 220.0, 52.0, "DOUBLE COINS", double_coins_pressed)
+	# Point 158: share score — copy seed+score to clipboard.
+	add_btn(cx - 110.0, by + 268.0, 220.0, 52.0, "SHARE SCORE", share_pressed)
 
 func show_pause(data: Dictionary = {}) -> void:
 	screen_name = "pause"
@@ -837,6 +841,18 @@ func _draw_title(sz: Vector2) -> void:
 	if _title_weekly_days_left > 0:
 		weekly_sub = weekly_sub + "  •  %d DAYS LEFT" % [_title_weekly_days_left]
 	_draw_mode_card(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, _weekly_title, weekly_sub, CYAN, true)
+	# Point 157: daily streak dots — visual dot row on the title for the daily streak.
+	if _title_daily_streak > 0:
+		var dot_w: float = 16.0
+		var dot_gap: float = 6.0
+		var dots_x: float = cx - (dot_w * 7.0 + dot_gap * 6.0) * 0.5
+		var dots_y: float = card_y + card_h + 16.0
+		draw_text("DAILY STREAK", DIM, 16.0, Vector2(cx, dots_y - 4.0), center=true)
+		for d in range(7):
+			var filled: bool = d < _title_daily_streak
+			var dc: Color = filled and GOLD or Color(DIM.r, DIM.g, DIM.b, 0.35)
+			draw_circle(Vector2(dots_x + float(d) * (dot_w + dot_gap), dots_y), dot_w * 0.5, dc)
+		draw_text("PLAY DAILY TO CLAIM %dc" % [min(_title_daily_streak * 10, 100)], GOLD, 14.0, Vector2(cx, dots_y + 18.0), center=true)
 	# Point 102: next session goal merged into the controls hint line.
 	var hint_line: String = "DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART"
 	if _title_session_goal != "":
