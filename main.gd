@@ -1063,6 +1063,8 @@ func _on_hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 				var v: Vector2 = ragdoll.get_velocity()
 				v.y = -420.0 * spring_mult
 				ragdoll.launch(v)
+				# Point 175: bounce pad squash + pitch-up on spring hit.
+				ragdoll._pitch = 0.4
 				hazard_layer.spring_hit(v.length())  # point 58: spring compression + overshoot
 				fx_layer.ring(pos, 30.0, NVConfig.COLORS.gold, 0.25, 4.0)  # bounce pop shockwave
 				audio.play("spring")

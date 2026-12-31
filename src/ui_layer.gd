@@ -463,6 +463,8 @@ func show_pause(data: Dictionary = {}) -> void:
 	_sens_track = Rect2(cx - 200.0, sens_row, 400.0, 10.0)
 	add_btn(cx - 260.0, sens_row - 8.0, 120.0, 26.0, "SENSITIVITY", _noop)
 	add_btn(cx + 140.0, sens_row - 8.0, 120.0, 26.0, "%d%%" % [int(_sens * 100.0)], _noop)
+	# Point 178: tutorial skip / replay — toggles save.tutorial_seen.
+	add_btn(cx + 270.0, sens_row - 8.0, 140.0, 26.0, save.tutorial_seen and "TUTORIAL: OFF" or "TUTORIAL: ON", Callable(self, "_toggle_tutorial"))
 	# Point 170: backup export / import via clipboard code string.
 	add_btn(cx - 130.0, sens_row + 40.0, 260.0, 52.0, "EXPORT SAVE", Callable(self, "emit_signal").bind("backup_export_pressed"))
 	add_btn(cx - 130.0, sens_row + 104.0, 260.0, 52.0, "IMPORT SAVE", Callable(self, "emit_signal").bind("backup_import_pressed"))
@@ -700,6 +702,10 @@ func _set_sens_from_pointer(pos: Vector2) -> void:
 # Point 169: no-op placeholder for signal-bound buttons that need no action.
 func _noop() -> void:
 	pass
+
+func _toggle_tutorial() -> void:
+	save.tutorial_seen = not save.tutorial_seen
+	save.save_data()
 
 func _unhandled_key_input(event: InputEventKey) -> void:
 	if not event.pressed or _ad_busy:

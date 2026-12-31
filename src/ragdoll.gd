@@ -92,6 +92,7 @@ var _flash_time: float = 0.12
 var _axis: float = 1.0   # torso draw scale along its axis (stretch/squash)
 var _perp: float = 1.0   # torso draw scale across its axis
 var _squash_timer: float = 0.0
+var _pitch: float = 0.0   # Point 175: pitch-up on bounce pad spring
 var _prev_speed: float = 0.0
 # Point 173: ragdoll expression face — neutral / happy / scared / dizzy, drawn in _draw().
 var _expression: String = "neutral"
@@ -349,6 +350,12 @@ func _physics_process(delta: float) -> void:
 	_axis = lerp(_axis, target_axis, delta * 8.0)
 	_perp = lerp(_perp, target_perp, delta * 8.0)
 
+	# Pitch-up on bounce pad (point 175): decays back to neutral.
+	if _pitch > 0.005:
+		_pitch = maxf(_pitch - delta * 3.0, 0.0)
+	else:
+		_pitch = 0.0
+
 	if _prev_speed > LANDING_SPEED_FLOOR and speed < LANDING_SPEED_CEIL and _squash_timer <= 0.0:
 		# Landing forgiveness: glancing (softer) landings squash less; head-on squash more.
 		var landing_soft: float = clampf(speed / LANDING_SPEED_FLOOR, 0.35, 1.0)
@@ -407,7 +414,7 @@ func _draw() -> void:
 			draw_line(prev, cur, c_scarf, sw, true)
 			prev = cur
 
-	var vy: Vector2 = Vector2(0.0, 1.0).rotated(torso.global_rotation)
+	var vy: Vector2 = Vector2(0.0, 1.0).rotated(torso.global_rotation + _pitch * 0.5)
 
 	# Legs first so the torso overlaps the hip connection.
 	_draw_limb(leg_l, c_body, c_accent, LEG_LENGTH, center)
