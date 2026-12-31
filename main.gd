@@ -74,6 +74,20 @@ var _ad_skippable: bool = False
 var _ad_break_pending: bool = False
 # Point 110: exit survey response.
 var _exit_survey: String = ""
+# Point 113: position of the most recent room failure (near-miss retry).
+var _fail_pos: Vector2 = Vector2.ZERO
+# Point 114: streak flame — consecutive rooms cleared without failing.
+var _room_streak: int = 0
+# Point 115: power flick — one super-bounce flick granted by a golden pickup.
+var power_flick: int = 0
+# Point 118: reused HUD dictionary so _update_hud() allocates nothing per frame.
+var _hud_cache: Dictionary = {}
+# Point 118: reused array for completed session goals (avoids per-frame []).
+var _goal_completed: Array = []
+# Point 117: low-end perf guard — frame-time sampling.
+var _frame_time_acc: float = 0.0
+var _frame_samples: int = 0
+var _low_end: bool = false
 
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
@@ -353,6 +367,10 @@ func _begin_run(daily_run: bool) -> void:
 	_ad_countdown = 0.0
 	_ad_skippable = False
 	_ad_break_pending = False
+	# Point 114: a new run starts the streak at zero.
+	_room_streak = 0
+	# Point 115: power flick carries until used, not across runs.
+	power_flick = 0
 
 func _new_run(daily_run: bool) -> void:
 	_begin_run(daily_run)
@@ -443,6 +461,13 @@ func _load_room(index: int) -> void:
 	style_chain = style_base
 	style_timer = 0.0
 	_update_hud()
+	# Point 116: room intro banner — room tag + best score, 0.8 s, skippable by tap.
+	var _tag: Dictionary = room.has("tag") and room.tag or {}
+	var _tag_name: String = _tag.has("name") and String(_tag["name"]) or "ROOM"
+	var _tag_color: Color = NVConfig.hex(String(_tag.has("color") and String(_tag["color"]) or "#8A93B8"))
+	var _best: int = int(save.room_best_scores.get(str(current_room), 0))
+	var _best_text: String = _best > 0 and "BEST %d" % [_best] or "FIRST FLICK"
+	ui.show_banner("ROOM %d: %s" % [current_room, _tag_name], _tag_color, _best_text, 0.8)
 
 func _restart_run() -> void:
 	if state == GameState.TITLE:
@@ -453,6 +478,11 @@ func _restart_run() -> void:
 # --- Input ---
 
 func _input(event: InputEvent) -> void:
+	# Point 116: tap skips the room intro banner.
+	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed):
+		if ui != null and ui.get_banner_active():
+			ui.dismiss_banner()
+			return
 	if state != GameState.PLAYING or is_launched or get_tree().paused:
 		return
 	if event is InputEventMouseButton:
@@ -523,6 +553,13 @@ func _try_launch() -> void:
 				fx_layer.ring(_cpos, 12.0, NVConfig.COLORS.gold, 0.3, 2.0)
 			fx_layer.confetti_burst(pull_anchor, 20, 300.0, 1.0, NVConfig.COLORS.gold)
 
+	# Point 115: power flick — consume for one super-bounce launch.
+	if power_flick > 0:
+		power_flick = 0
+		velocity = velocity * 1.5
+		velocity = velocity.clamped(PHYSICS.max_launch * 1.5)
+		fx_layer.ring(pull_anchor, 52.0, NVConfig.COLORS.gold, 0.3, 5.0)
+
 	ragdoll.launch(velocity)
 	is_launched = true
 	settled = false
@@ -541,6 +578,21 @@ func _physics_process(delta: float) -> void:
 	if _delta_guard:
 		delta = min(delta, 0.05)
 		_delta_guard = false
+	# Point 117: low-end perf guard — sample frame time each frame; on
+	# sustained low frame rates cut flash, grain and ambient particles to
+	# keep a 60 fps feel on weak devices.
+	_frame_time_acc += delta
+	_frame_samples += 1
+	if _frame_samples >= 30:
+		var _avg_frame: float = _frame_time_acc / float(_frame_samples)
+		_frame_time_acc = 0.0
+		_frame_samples = 0
+		if _avg_frame > 0.022 and not _low_end:
+			_low_end = true
+			save.reduce_flash = true
+			if save.film_grain:
+				save.film_grain = false
+				save.save_data()
 
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < hitstop_until:
@@ -619,6 +671,8 @@ func _on_settled() -> void:
 	if exit_reached_this_room:
 		_clear_room()
 	elif flicks_left <= 0:
+		# Point 113: capture the fail position for the near-miss retry check.
+		_fail_pos = ragdoll.get_center()
 		_wipeout("out_of_flicks")
 	else:
 		_update_hud()
@@ -628,6 +682,8 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 	# Pit / laser: flick is already spent at launch; reset the doll to rest.
 	if not is_launched:
 		return
+	# Point 113: remember where the failure happened (near-miss retry check).
+	_fail_pos = ragdoll.get_center()
 	is_launched = false
 	ragdoll.place(last_rest_pos)
 	ragdoll.freeze_at_rest()
@@ -776,8 +832,15 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	coins_run += value
 	_session_coins += value        # point 102
-	# Point 104: refill combo meter on coin collect.
-	_combo_meter = clampf(_combo_meter + 5.0, 0.0, 100.0)
+		# Point 115: rare golden pickup — one super-bounce flick, gold-glow telegraphed.
+		if kind == "power_flick":
+			power_flick = 1
+			fx_layer.ring(pos, 26.0, NVConfig.COLORS.gold, 0.3, 3.0)
+			ui.push_toast("POWER FLICK", "Next launch is a super-bounce", NVConfig.COLORS.gold, "trophy")
+			_update_hud()
+			return
+		# Point 104: refill combo meter on coin collect.
+		_combo_meter = clampf(_combo_meter + 5.0, 0.0, 100.0)
 	if kind == "gem":
 		score += int(SCORE.gem)
 	fx_layer.burst(pos, NVConfig.COLORS.gold, 5)
@@ -844,12 +907,27 @@ func _clear_room() -> void:
 	state = GameState.DRAFT
 	hazard_layer.set_paused(true)
 
-	var clear_points: int = 500 * current_room + 150 * flicks_left
+	# Point 114: streak flame — consecutive clears without failing build a
+	# multiplier on clear points, shown as a flame count on the HUD.
+	var _dirty: bool = false
+	_room_streak += 1
+	if _room_streak > save.best_streak:
+		save.best_streak = _room_streak
+		_dirty = true
+	var streak_mult: float = clamp(1.0 + float(_room_streak - 1) * 0.25, 1.0, 3.0)
+	var clear_points: int = int((500.0 * current_room + 150.0 * flicks_left) * streak_mult)
 	score += clear_points
 	coins_run += int(floor(float(clear_points) / 120.0))
 	_session_coins += int(floor(float(clear_points) / 120.0))        # point 102
 	rooms_cleared_run += 1
 	_session_rooms += 1        # point 102: session rooms counter
+	# Point 116: per-room best score (shown on room intro banners).
+	var _rb_key: String = str(current_room)
+	if score > int(save.room_best_scores.get(_rb_key, 0)):
+		save.room_best_scores[_rb_key] = score
+		_dirty = true
+	if _dirty:
+		save.save_data()
 	_check_goals()
 	# Point 109: ad-break countdown between runs — never mid-combo, never first 60s.
 	if _session_time >= 60.0 and style_chain == 0 and not _ad_break_pending:
@@ -952,8 +1030,8 @@ func _check_goals() -> void:
 			_session_coins += reward        # point 102
 			save.add_coins(reward)
 			ui.push_toast("GOAL COMPLETE", String(g.desc), NVConfig.COLORS.gold, "trophy")
-			just_completed.append(g)
-	if just_completed.size() > 0:
+			_goal_completed.append(g)
+	if _goal_completed.size() > 0:
 		_update_hud()
 		# When all 3 are done, roll a fresh ladder.
 		var all_done: bool = true
@@ -989,7 +1067,8 @@ func _session_goal_text() -> String:
 	return "SESSION GOAL (%d:00): %s" % [best_minute, best_desc]
 
 func _tick_session_goals() -> void:
-	var just_completed: Array = []
+	# Point 118: reuse the completed-goals array instead of allocating one per frame.
+	_goal_completed.clear()
 	for g in _session_goals:
 		if g.has("done") and g.done:
 			continue
@@ -1011,8 +1090,8 @@ func _tick_session_goals() -> void:
 			save.add_coins(reward)
 			save.save_data()
 			ui.push_toast("SESSION GOAL", String(g.desc), NVConfig.COLORS.gold, "trophy")
-			just_completed.append(g)
-	if just_completed.size() > 0:
+			_goal_completed.append(g)
+	if _goal_completed.size() > 0:
 		_update_hud()
 
 func _pick_draft_cards() -> Array:
@@ -1184,6 +1263,16 @@ func _end_run(victory: bool) -> void:
 
 func _wipeout(reason: String) -> void:
 	wipeout_reason = reason
+	# Point 113: near-miss retry — failing within one flick of the exit restarts
+	# the same room instantly: no game-over screen, no ad break.
+	if _fail_pos.distance_to(_room_exit) < 200.0 and flicks_used_room > 0:
+		ui.push_toast("SO CLOSE!", "Instant retry — same room", NVConfig.COLORS.gold, "trophy")
+		_load_room(current_room)
+		state = GameState.PLAYING
+		ui.show_gameplay()
+		return
+	# Point 114: failing breaks the streak flame.
+	_room_streak = 0
 	# Point 89: count deaths in this room; after 3, offer optional slow-mo assist.
 	deaths_in_room += 1
 	if deaths_in_room >= 3 and not slow_mo_offered:
@@ -1511,35 +1600,59 @@ func _title_data() -> Dictionary:
 		"version": VERSION,
 		"daily_streak": save.daily_streak,
 		"session_goal": _session_goal_text(),
+		# Point 120: comeback chest — nonzero when returning the next day.
+		"comeback_coins": _comeback_award(),
 		"daily_top5": save.daily_top5,
 		"daily_top5_date": save.daily_top5_date,
 	}
 
+# Point 120: comeback reward — returning the next day grants a small coin
+# chest once per day, shown on the title screen. Idempotent: after the award
+# is granted, save.last_play_date == today so repeated title shows add nothing.
+func _comeback_award() -> int:
+	var today: String = NVConfig.daily_seed_string()
+	if save.last_play_date == "":
+		save.last_play_date = today
+		save.save_data()
+		return 0
+	if save.last_play_date != today:
+		var award: int = 50
+		save.coins += award
+		save.last_play_date = today
+		save.save_data()
+		return award
+	return 0
+
 func _update_hud() -> void:
-	ui.set_hud({
-		"room": current_room,
-		"rooms_total": ROOMS_TOTAL,
-		"flicks": flicks_left,
-		"flick_max": flicks_max,
-		"score": score,
-		"style_mult": int(style_mult),
-		"style_t": clampf(style_timer / 1.2, 0.0, 1.0),
-		"coins": save.coins,
-		"best_score": save.best_score,
-		"time": run_time,
-		"touch_mode": false,
-		"muted": audio.is_muted(),
-		"daily": daily,
-		"hint_active": "",
-		"goals": _goals,
-		"distance": _distance_run,
-		"best_distance": _best_distance,
-		"endless": endless_mode,
-		"style_pulse": _style_pulse_timer > 0.0,
-		"slow_mo_offered": slow_mo_offered,
-		"slow_mo_active": slow_mo_active,
-		"combo_meter": _combo_meter,
-	})
+	# Point 118: refill one cached dictionary instead of allocating a new one every frame.
+	if _hud_cache == null:
+		_hud_cache = {}
+	_hud_cache.clear()
+	_hud_cache["room"] = current_room
+	_hud_cache["rooms_total"] = ROOMS_TOTAL
+	_hud_cache["flicks"] = flicks_left
+	_hud_cache["flick_max"] = flicks_max
+	_hud_cache["score"] = score
+	_hud_cache["style_mult"] = int(style_mult)
+	_hud_cache["style_t"] = clampf(style_timer / 1.2, 0.0, 1.0)
+	_hud_cache["coins"] = save.coins
+	_hud_cache["best_score"] = save.best_score
+	_hud_cache["time"] = run_time
+	_hud_cache["touch_mode"] = false
+	_hud_cache["muted"] = audio.is_muted()
+	_hud_cache["daily"] = daily
+	_hud_cache["hint_active"] = ""
+	_hud_cache["goals"] = _goals
+	# Point 114: streak flame count for the HUD.
+	_hud_cache["streak"] = _room_streak
+	_hud_cache["distance"] = _distance_run
+	_hud_cache["best_distance"] = _best_distance
+	_hud_cache["endless"] = endless_mode
+	_hud_cache["style_pulse"] = _style_pulse_timer > 0.0
+	_hud_cache["slow_mo_offered"] = slow_mo_offered
+	_hud_cache["slow_mo_active"] = slow_mo_active
+	_hud_cache["combo_meter"] = _combo_meter
+	ui.set_hud(_hud_cache)
 
 # --- Presentation step ---
 

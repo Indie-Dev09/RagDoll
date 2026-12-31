@@ -55,6 +55,15 @@ var daily_top5_date: String = ""
 # Point 110: exit survey response (fun / ok / confusing), stored locally.
 var exit_survey: String = ""
 
+# Point 112: session goal card — one small goal carried into a run, reward on complete.
+var session_goal: Dictionary = {}
+# Point 114: streak flame — best consecutive-room streak (persisted).
+var best_streak: int = 0
+# Point 116: per-room best clear score (shown on room intro banners).
+var room_best_scores: Dictionary = {}
+# Point 120: comeback reward — last play date for next-day detection.
+var last_play_date: String = ""
+
 func _init() -> void:
 	_reset_defaults()
 
@@ -88,6 +97,10 @@ func _reset_defaults() -> void:
 	daily_top5 = []
 	daily_top5_date = ""
 	exit_survey = ""
+	session_goal = {}
+	best_streak = 0
+	room_best_scores = {}
+	last_play_date = ""
 	version = SAVE_VERSION
 
 func load_data() -> void:
@@ -175,6 +188,20 @@ func _apply_dict(d: Dictionary) -> void:
 				daily_top5.append({"score": int(entry.get("score", 0)), "date": String(entry.get("date", ""))})
 	daily_top5_date = String(d.get("daily_top5_date", ""))
 	exit_survey = String(d.get("exit_survey", ""))
+	var raw_goal: Variant = d.get("session_goal", {})
+	if typeof(raw_goal) == TYPE_DICTIONARY:
+		session_goal = raw_goal
+	else:
+		session_goal = {}
+	best_streak = int(clamp(int(d.get("best_streak", 0)), 0, 10000))
+	var raw_room_bests: Variant = d.get("room_best_scores", {})
+	if typeof(raw_room_bests) == TYPE_DICTIONARY:
+		room_best_scores = {}
+		for k in raw_room_bests.keys():
+			room_best_scores[String(k)] = int(raw_room_bests[k])
+	else:
+		room_best_scores = {}
+	last_play_date = String(d.get("last_play_date", ""))
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -225,6 +252,10 @@ func _to_json() -> String:
 		"daily_top5": daily_top5,
 		"daily_top5_date": daily_top5_date,
 		"exit_survey": exit_survey,
+		"session_goal": session_goal,
+		"best_streak": best_streak,
+		"room_best_scores": room_best_scores,
+		"last_play_date": last_play_date,
 		"version": version,
 	}
 	return JSON.stringify(d)

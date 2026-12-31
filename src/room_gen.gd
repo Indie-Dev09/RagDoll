@@ -310,6 +310,16 @@ static func _generate_pickups(idx: int, rng: RandomNumberGenerator, hazards: Arr
 		gem_pos.y = clamp(gem_pos.y, 100.0, 600.0)
 		pickups.append({"kind": "gem", "pos": gem_pos, "value": 25})
 
+	# Rare golden power-up: one super-bounce flick (point 115). Pulsing gold
+	# glow telegraphs it; granted in main.gd on coin_collected, consumed by _try_launch.
+	if idx >= 2 and rng.randf() < clampf(0.05 + float(idx) * 0.01, 0.05, 0.12):
+		var pf_pos: Vector2 = slingshot + dir * (span * 0.5)
+		pf_pos += Vector2(rng.randi_range(-60, 60), rng.randi_range(-80, 20))
+		pf_pos = _clamp_pos(pf_pos)
+		pf_pos.x = clamp(pf_pos.x, 140.0, 1140.0)
+		pf_pos.y = clamp(pf_pos.y, 120.0, 620.0)
+		pickups.append({"kind": "power_flick", "pos": pf_pos})
+
 	return pickups
 
 # ---------------------------------------------------------------------------

@@ -549,11 +549,11 @@ func _create_exit(pos: Vector2) -> void:
 
 func _create_pickup(p: Dictionary) -> void:
 	var kind: String = String(p.kind) if p.has("kind") else ""
-	if kind != "coin" and kind != "gem":
+	if kind != "coin" and kind != "gem" and kind != "power_flick":
 		return
 	var pos: Vector2 = p.pos if p.has("pos") and p.pos != null else Vector2.ZERO
 	var value: int = int(p.value) if p.has("value") else 1
-	var radius: float = COIN_RADIUS if kind == "coin" else GEM_RADIUS
+	var radius: float = COIN_RADIUS if kind == "coin" or kind == "power_flick" else GEM_RADIUS
 	var area: Area2D = Area2D.new()
 	area.position = pos
 	area.collision_layer = 3
@@ -793,6 +793,15 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			draw_circle(pos, GEM_RADIUS * 0.5, NVConfig.COLORS["white"])
 			# Ink outline on gem.
 			draw_circle(pos, GEM_RADIUS + 1.0, NVConfig.COLORS["ink"], false, 1.5)
+
+		"power_flick":
+			# Point 115: golden super-bounce pickup — pulsing glow telegraphs it.
+			var pulse: float = 0.35 + 0.35 * sin(t * 4.0)
+			draw_circle(pos, COIN_RADIUS * (1.0 + 0.25 * pulse), Color(NVConfig.COLORS["gold"], 0.3))
+			draw_circle(pos, COIN_RADIUS, NVConfig.COLORS["gold"])
+			draw_circle(pos, COIN_RADIUS * 0.45, NVConfig.COLORS["white"])
+			# Ink outline on power flick.
+			draw_circle(pos, COIN_RADIUS + 1.0, NVConfig.COLORS["ink"], false, 1.5)
 
 		_:
 			draw_rect(Rect2(pos - size * 0.5, size), color)
@@ -1036,7 +1045,7 @@ func _draw_specular_streak(kind: String, pos: Vector2, size: Vector2, t: float) 
 	# Matte surfaces: no streak.
 	if kind == "wall" or kind == "floor" or kind == "spikes" or kind == "spring" or kind == "pit":
 		return
-	var shiny: bool = kind == "saw" or kind == "cannon" or kind == "crusher" or kind == "coin" or kind == "gem"
+	var shiny: bool = kind == "saw" or kind == "cannon" or kind == "crusher" or kind == "coin" or kind == "gem" or kind == "power_flick"
 	if not shiny:
 		return
 	var phase: float = fposmod(t * 2.0 + 0.5, 1.0)

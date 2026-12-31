@@ -99,6 +99,8 @@ var _teaser_kind: String = ""
 # Point 102: session goal text shown on title / pause screens.
 var _title_session_goal: String = ""
 var _pause_session_goal: String = ""
+# Point 120: comeback chest coins awarded on the next-day title screen.
+var _title_comeback_coins: int = 0
 # Map screen (point 85).
 var _map_best_room: int = 0
 var _map_endless: bool = false
@@ -129,6 +131,7 @@ func show_title(data: Dictionary = {}) -> void:
 	_title_version = String(data.has("version") and data["version"] or "")
 	_title_daily_streak = int(data.has("daily_streak") and data["daily_streak"] or 0)
 	_title_session_goal = data.has("session_goal") and String(data["session_goal"]) or ""
+	_title_comeback_coins = data.has("comeback_coins") and int(data["comeback_coins"]) or 0
 	_title_daily_top5 = data.has("daily_top5") and data.daily_top5 or []
 	_title_daily_top5_date = data.has("daily_top5_date") and String(data["daily_top5_date"]) or ""
 	_muted = data.has("muted") and data.muted
@@ -387,6 +390,15 @@ func show_banner(text: String, color: Color = GOLD, sub: String = "", duration: 
 	_banner_timer = 0.0
 	_banner_duration = duration
 
+func get_banner_active() -> bool:
+	# Point 116: main.gd consults this to let a tap skip the room-intro banner.
+	return _banner_timer > 0.0 and _banner_text != ""
+
+func dismiss_banner() -> void:
+	# Point 116: tap-to-skip the room-intro banner.
+	_banner_timer = 0.0
+	_banner_text = ""
+
 func show_hint(text: String, duration: float = 3.0) -> void:
 	_hint_text = text
 	_hint_timer = 0.0
@@ -636,6 +648,17 @@ func _draw_title(sz: Vector2) -> void:
 	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 20.0, Vector2(cx, sz.y - 44.0), center=true)
 	# Point 90: version + credits line.
 	draw_text("RAGDOLL RICOCHET  v%s  •  synth sfx & music  •  procedural art" % [_title_version], DIM, 14.0, Vector2(cx, sz.y - 18.0), center=true)
+	# Point 120: comeback chest — returning next day grants a coin chest.
+	# Placed under the Rooms card (always unlocked, cx - 340): its lower panel
+	# is empty, so the chest reads there without colliding with lock text.
+	if _title_comeback_coins > 0:
+		var chest_x: float = cx - 340.0
+		var chest_y: float = 534.0
+		draw_text("WELCOME BACK", GOLD, 20.0, Vector2(chest_x, chest_y - 16.0), center=true)
+		draw_rect(Rect2(chest_x - 26.0, chest_y, 52.0, 34.0), PANEL, true, 8.0)
+		draw_rect(Rect2(chest_x - 26.0, chest_y, 52.0, 34.0), GOLD, false, 2.0)
+		draw_rect(Rect2(chest_x - 14.0, chest_y - 10.0, 28.0, 14.0), GOLD, true, 5.0)
+		draw_text("+%d COINS" % [_title_comeback_coins], GOLD, 24.0, Vector2(chest_x, chest_y + 46.0), center=true)
 	# Point 102: next session goal on the title screen.
 	if _title_session_goal != "":
 		draw_text(_title_session_goal, DIM, 17.0, Vector2(cx, 630.0), center=true)
@@ -691,6 +714,15 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 			if done:
 				draw_text("DONE", GOLD, 16.0, Vector2(cx + 334.0, gy))
 			gy += 20.0
+	# Point 114: streak flame — consecutive rooms cleared without failing.
+	var streak: int = _hud.has("streak") and int(_hud["streak"]) or 0
+	if streak > 0:
+		draw_text("STREAK", DIM, 15.0, Vector2(cx, gy))
+		var fx: float = cx + 56.0
+		draw_circle(Vector2(fx, gy + 7.0), 8.0, GOLD)
+		draw_circle(Vector2(fx, gy + 7.0), 4.0, BG)
+		draw_text("x%d" % [streak], GOLD, 22.0, Vector2(fx + 20.0, gy + 2.0))
+		gy += 34.0
 	# Top-right: score + style + coins.
 	var rx: float = SAFE_RIGHT
 	var score: int = _hud.has("score") and int(_hud["score"]) or 0
