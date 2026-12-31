@@ -39,6 +39,8 @@ const COLOR_SLATE: Color = Color(0.16, 0.19, 0.30, 1.0) # #2A2F4A
 const COLOR_INK: Color = Color(0.06, 0.06, 0.10, 1.0)   # #0F0F1A
 
 var _font: Font
+# Point 179: low-end perf guard — when set, particle spawn counts are halved.
+var _low_end: bool = false
 
 # Pools. Insertion order = age order; the oldest entry is dropped at cap.
 var _particles: Array[Dictionary] = []
@@ -81,7 +83,13 @@ func _push(pool: Array[Dictionary], entry: Dictionary, cap: int) -> void:
 	pool.push_back(entry)
 	queue_redraw()
 
+# Point 179: low-end mode halves particle spawn counts.
+func set_low_end(low_end: bool) -> void:
+	_low_end = low_end
+
 func burst(pos: Vector2, color: Color, count: int = 12, speed: float = 180.0, life: float = 0.45, size: float = 3.0) -> void:
+	if _low_end:
+		count = max(1, count / 2)
 	for _ in range(count):
 		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, 1.0))
 		if dir.length_squared() < 0.01:

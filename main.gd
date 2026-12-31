@@ -794,6 +794,8 @@ func _physics_process(delta: float) -> void:
 			if save.film_grain:
 				save.film_grain = false
 				save.save_data()
+			if fx_layer != null:
+				fx_layer.set_low_end(true)
 
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < hitstop_until:
@@ -948,6 +950,8 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	if speed < 90.0:
 		return
 	_room_damaged = true
+	# Point 173: impact → scared face.
+	ragdoll.set_expression("scared")
 
 	impacts_total += 1
 	_check_goals()

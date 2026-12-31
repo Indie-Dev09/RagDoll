@@ -93,6 +93,9 @@ var _axis: float = 1.0   # torso draw scale along its axis (stretch/squash)
 var _perp: float = 1.0   # torso draw scale across its axis
 var _squash_timer: float = 0.0
 var _prev_speed: float = 0.0
+# Point 173: ragdoll expression face — neutral / happy / scared / dizzy, drawn in _draw().
+var _expression: String = "neutral"
+var _expression_until: float = 0.0
 
 # Scarf trail: circular buffer of neck world positions (preallocated, no per-frame allocations).
 var _scarf: PackedVector2Array = PackedVector2Array()
@@ -351,6 +354,22 @@ func _physics_process(delta: float) -> void:
 	if _scarf_count < 14:
 		_scarf_count += 1
 
+	# Point 173: expression driven by current speed/state.
+	if _expression_until > 0.0:
+		_expression_until = maxf(_expression_until - delta, 0.0)
+		if _expression_until <= 0.0:
+			_expression = "neutral"
+	elif speed > STRETCH_SPEED_FLOOR:
+		_expression = "happy"
+		_expression_until = 0.3
+	else:
+		_expression = "neutral"
+
+# Point 173: set the face expression from outside (e.g. impact → scared).
+func set_expression(expr: String, hold: float = 0.6) -> void:
+	_expression = expr
+	_expression_until = clampf(hold, 0.0, 3.0)
+
 func _draw() -> void:
 	# Draw bodies: skin colors, white core line, eyes rotated to head angle,
 	# scarf polyline trailing opposite torso motion, accent on hands/feet.
@@ -424,6 +443,19 @@ func _draw() -> void:
 	draw_circle(hpos + e2, 3.0, COLOR_WHITE)
 	draw_circle(hpos + e1, 1.25, COLOR_PUPIL)
 	draw_circle(hpos + e2, 1.25, COLOR_PUPIL)
+	# Point 173: expression mouth — happy arc up, scared small o, dizzy X.
+	var mouth_off: Vector2 = Vector2(0.0, 7.0).rotated(hr)
+	var mouth_center: Vector2 = hpos + mouth_off
+	match _expression:
+		"happy":
+			draw_arc(mouth_center, 5.0, 2.0, -0.9, -2.2, COLOR_INK)
+		"scared":
+			draw_circle(mouth_center, 3.0, COLOR_INK)
+		"dizzy":
+			draw_line(mouth_center + Vector2(-3.0, -3.0).rotated(hr), mouth_center + Vector2(3.0, 3.0).rotated(hr), COLOR_INK, 2.0)
+			draw_line(mouth_center + Vector2(3.0, -3.0).rotated(hr), mouth_center + Vector2(-3.0, 3.0).rotated(hr), COLOR_INK, 2.0)
+		_:
+			draw_arc(mouth_center, 5.0, 2.0, -3.9, -5.2, COLOR_INK)
 
 func _draw_limb(body: RigidBody2D, body_color: Color, accent_color: Color, length: float, center: Vector2) -> void:
 	# Capsule aligned to local Y (origin = shoulder/hip, +Y end = hand/foot).
