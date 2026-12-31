@@ -64,6 +64,14 @@ func show_interstitial() -> void:
 	if ok == null or int(ok) == 0:
 		_finish_ad()
 
+# Point 92: rewarded revive hook. Wired only when a portal SDK exposes a rewarded
+# ad; off-web / SDK-absent returns false and the game keeps playing without ads.
+func show_rewarded_ad() -> bool:
+	if not _web:
+		return false
+	var ok: Variant = _eval("(window.NVJS && window.NVJS.showRewardedAd) ? window.NVJS.showRewardedAd() : 0")
+	return ok != null and int(ok) != 0
+
 func is_ad_busy() -> bool:
 	return _ad_busy
 

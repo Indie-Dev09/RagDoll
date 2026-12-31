@@ -32,6 +32,10 @@ var muted: bool = false
 # Endless mode unlocked after first full clear (point 83).
 var endless_unlocked: bool = false
 
+# Daily streak: consecutive days with a daily gauntlet run (point 86).
+var daily_streak: int = 0
+var daily_last_date: String = ""
+
 # Accessibility / feel settings (Batch 5, point 48).
 var reduce_shake: bool = false
 var reduce_flash: bool = false
@@ -64,6 +68,8 @@ func _reset_defaults() -> void:
 	tutorial_seen = false
 	muted = false
 	endless_unlocked = false
+	daily_streak = 0
+	daily_last_date = ""
 	reduce_shake = false
 	reduce_flash = false
 	larger_aim_dots = false
@@ -132,11 +138,13 @@ func _apply_dict(d: Dictionary) -> void:
 	tutorial_seen = bool(d.get("tutorial_seen", false))
 	muted = bool(d.get("muted", false))
 	endless_unlocked = bool(d.get("endless_unlocked", false))
+	daily_streak = int(clamp(int(d.get("daily_streak", 0)), 0, 1000))
+	daily_last_date = String(d.get("daily_last_date", ""))
 	reduce_shake = bool(d.get("reduce_shake", false))
 	reduce_flash = bool(d.get("reduce_flash", false))
 	larger_aim_dots = bool(d.get("larger_aim_dots", false))
 	ghost_enabled = bool(d.get("ghost_enabled", false))
-	film_grain = bool(d.get("film_grain", True))
+	film_grain = bool(d.get("film_grain", False))
 	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
 
 func save_data() -> void:
@@ -178,6 +186,8 @@ func _to_json() -> String:
 		"tutorial_seen": tutorial_seen,
 		"muted": muted,
 		"endless_unlocked": endless_unlocked,
+		"daily_streak": daily_streak,
+		"daily_last_date": daily_last_date,
 		"reduce_shake": reduce_shake,
 		"reduce_flash": reduce_flash,
 		"larger_aim_dots": larger_aim_dots,
@@ -284,3 +294,23 @@ func is_daily_done(daily_key: String) -> bool:
 func mark_daily_done(daily_key: String) -> void:
 	# mark_daily_done keeps the existing best; runs are recorded via record_run.
 	pass
+
+# Point 86: daily streak. Returns the streak after today's run: 1 if starting over,
+# incremented when the previous daily run was yesterday, unchanged if today was
+# already counted. Safe to call more than once per day.
+func update_daily_streak(today: String) -> int:
+	if today == "" or daily_last_date == today:
+		return daily_streak
+	var yesterday: String = _yesterday_string()
+	if daily_last_date == yesterday:
+		daily_streak += 1
+	else:
+		daily_streak = 1
+	daily_last_date = today
+	save_data()
+	return daily_streak
+
+func _yesterday_string() -> String:
+	var unix: int = int(Time.get_unix_time_from_system()) - 86400
+	var d: Dictionary = Time.get_datetime_dict_from_unix(unix)
+	return "%04d-%02d-%02d" % [d.year, d.month, d.day]

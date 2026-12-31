@@ -26,6 +26,10 @@ signal shake_pressed()
 signal flash_pressed()
 signal dots_pressed()
 signal grain_pressed()
+signal map_pressed()
+signal map_replay(room: int)
+signal revive_pressed()
+signal slow_mo_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -85,6 +89,19 @@ var _title_daily_best: int = 0
 var _title_daily_key: String = ""
 var _title_endless_unlocked: bool = false
 var _title_endless_best: int = 0
+var _title_version: String = ""
+var _title_daily_streak: int = 0
+# Map screen (point 85).
+var _map_best_room: int = 0
+var _map_endless: bool = false
+var _slow_mo: bool = false
+# Game-over celebration (point 88).
+var _over_new_best: bool = false
+var _celebrate_timer: float = 0.0
+# Draft cards cached for frame-stable drawing.
+var _draft_choices: Array = []
+# Shop data cache for frame-stable drawing.
+var _shop: Dictionary = {}
 
 # --- Screen lifecycle ---
 
@@ -101,6 +118,8 @@ func show_title(data: Dictionary = {}) -> void:
 	_title_daily_key = data.has("daily_key") and String(data["daily_key"]) or ""
 	_title_endless_unlocked = data.has("endless_unlocked") and data.endless_unlocked
 	_title_endless_best = data.has("endless_best") and int(data["endless_best"]) or 0
+	_title_version = String(data.has("version") and data["version"] or "")
+	_title_daily_streak = int(data.has("daily_streak") and data["daily_streak"] or 0)
 	_muted = data.has("muted") and data.muted
 	# Three big mode cards (point 83): Rooms / Endless / Daily Seed.
 	var card_w: float = 300.0
@@ -112,6 +131,8 @@ func show_title(data: Dictionary = {}) -> void:
 	add_btn(start_x, card_y, card_w, card_h, "ROOMS", play_pressed)
 	add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", endless_pressed)
 	add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_pressed)
+	# Progress map (point 85).
+	add_btn(SAFE_LEFT, card_y + 40.0, 100.0, 44.0, "MAP", map_pressed)
 	# Mute button (top right).
 	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 6.0, 48.0, 48.0, muted_icon(_muted), mute_pressed)
 
@@ -134,6 +155,7 @@ func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool
 	screen_name = "draft"
 	_payout_text = payout_text
 	clear_btns()
+	_draft_choices = choices.duplicate()
 	var cx: float = CENTER_X
 	var card_w: float = 280.0
 	var card_h: float = 400.0
@@ -161,47 +183,21 @@ func hide_draft() -> void:
 func show_game_over(data: Dictionary) -> void:
 	screen_name = "gameover"
 	clear_btns()
+	_last_over_data = data
+	var is_new_best: bool = data.has("is_new_best") and data.is_new_best
+	_over_new_best = is_new_best
+	var revive: bool = data.has("revive") and data.revive
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 60.0
-	var victory: bool = data.has("victory") and data.victory
-	var reason: String = data.has("reason") ? String(data.reason) : ""
-	var score: int = data.has("score") ? int(data.score) : 0
-	var rooms: int = data.has("rooms") ? int(data.rooms) : 0
-	var best_flick: int = data.has("best_flick") ? int(data.best_flick) : 0
-	var time: float = data.has("time") ? float(data.time) : 0.0
-	var coins: int = data.has("coins") ? int(data.coins) : 0
-	var best_score: int = data.has("best_score") ? int(data.best_score) : 0
-	var is_new_best: bool = data.has("is_new_best") and data.is_new_best
-	var daily: bool = data.has("daily") and data.daily
-
-	var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
-	var title_color: Color = victory and GOLD or RED
-	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 130.0), center=true)
-	draw_text(reason, DIM, 30.0, Vector2(cx, cy - 70.0), center=true)
-	# Result card panel (point 47).
-	var card: Rect2 = Rect2(cx - 310.0, cy - 140.0, 620.0, 320.0)
-	draw_rect(card, PANEL, true, 10.0)
-	draw_rect(card, title_color, false, 2.0)
-
-	# Stat grid.
 	var stats_y: float = cy + 20.0
-	draw_text("SCORE  " + str(score), TEXT, 28.0, Vector2(cx - 250.0, stats_y))
-	draw_text("ROOMS  " + str(rooms), TEXT, 28.0, Vector2(cx - 40.0, stats_y))
-	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
-	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
-	var endless: bool = data.has("endless") and data.endless
-	if endless:
-		var dist_m: int = int(floor(float(data.has("distance") and data.distance or 0.0) / 100.0))
-		draw_text("DIST  %dm" % [dist_m], GOLD, 28.0, Vector2(cx - 250.0, stats_y + 80.0))
-	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
-	draw_text("BEST  " + str(best_score), VIOLET, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
-
-	if is_new_best:
-		draw_text("NEW BEST!", GOLD, 34.0, Vector2(cx, stats_y + 115.0), center=true)
-
 	var by: float = stats_y + 160.0
-	add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
-	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", Callable(self, "show_shop").bind({}))
+	if revive:
+		# Point 92: rewarded revive, once per run, hooks only.
+		add_btn(cx - 260.0, by, 200.0, 60.0, "PLAY AGAIN", retry_pressed)
+		add_btn(cx + 60.0, by, 200.0, 60.0, "REVIVE", revive_pressed)
+	else:
+		add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
+	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", shop_pressed)
 	add_btn(cx - 110.0, by + 140.0, 220.0, 52.0, "TITLE", title_pressed)
 
 func show_pause(data: Dictionary = {}) -> void:
@@ -211,7 +207,7 @@ func show_pause(data: Dictionary = {}) -> void:
 	var cy: float = CENTER_Y
 	_muted = data.has("muted") and data.muted
 	_ghost = data.has("ghost") and data.ghost
-	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 100.0), center=true)
+	_slow_mo = data.has("slow_mo") and data.slow_mo
 	add_btn(cx - 130.0, cy - 20.0, 260.0, 60.0, "RESUME", resume_pressed)
 	add_btn(cx - 130.0, cy + 52.0, 260.0, 60.0, "RESTART RUN", retry_pressed)
 	add_btn(cx - 130.0, cy + 124.0, 260.0, 60.0, "QUIT TO TITLE", title_pressed)
@@ -221,50 +217,82 @@ func show_pause(data: Dictionary = {}) -> void:
 	_flash = data.has("reduce_flash") and data.reduce_flash
 	_dots = data.has("larger_aim_dots") and data.larger_aim_dots
 	_grain = data.has("film_grain") and data.film_grain
-	add_btn(cx - 240.0, cy + 256.0, 160.0, 52.0, _shake and "SHAKE: ON" or "SHAKE: OFF", shake_pressed)
-	add_btn(cx - 80.0, cy + 256.0, 160.0, 52.0, _flash and "FLASH: ON" or "FLASH: OFF", flash_pressed)
-	add_btn(cx + 80.0, cy + 256.0, 160.0, 52.0, _dots and "DOTS: ON" or "DOTS: OFF", dots_pressed)
-	add_btn(cx + 240.0, cy + 256.0, 160.0, 52.0, _grain and "GRAIN: ON" or "GRAIN: OFF", grain_pressed)
+	var row: float = cy + 256.0
+	var rw: float = 140.0
+	var rgap: float = 10.0
+	var rstart: float = cx - (rw * 2.0 + rgap * 2.0)
+	add_btn(rstart, row, rw, 52.0, _shake and "SHAKE: ON" or "SHAKE: OFF", shake_pressed)
+	add_btn(rstart + (rw + rgap), row, rw, 52.0, _flash and "FLASH: ON" or "FLASH: OFF", flash_pressed)
+	add_btn(rstart + (rw + rgap) * 2.0, row, rw, 52.0, _dots and "DOTS: ON" or "DOTS: OFF", dots_pressed)
+	add_btn(rstart + (rw + rgap) * 3.0, row, rw, 52.0, _grain and "GRAIN: ON" or "GRAIN: OFF", grain_pressed)
+	# Point 89: slow-mo aim assist — shown only when an offer is active,
+	# never forced; opt-in via this button or the S key.
+	if data.has("slow_mo_offered") and data.slow_mo_offered:
+		add_btn(rstart + (rw + rgap) * 4.0, row, rw, 52.0, _slow_mo and "SLOW-MO: ON" or "SLOW-MO: OFF", slow_mo_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
 	clear_btns()
 
+
+# Point 85: progress map — cleared dots replay, the next dot continues,
+# locked dots show the goal and cannot be started.
+func show_map(data: Dictionary = {}) -> void:
+	screen_name = "map"
+	clear_btns()
+	_map_best_room = int(data.has("best_room") and data["best_room"] or 0)
+	_map_endless = bool(data.has("endless_unlocked") and data["endless_unlocked"])
+	var cx: float = CENTER_X
+	add_btn(cx - 60.0, 662.0, 120.0, 46.0, "BACK", title_pressed)
+	var dot: float = 26.0
+	var step: float = 144.0
+	var start_x: float = cx - step * 3.5
+	var y: float = 306.0
+	for i in range(1, 9):
+		var x: float = start_x + step * float(i - 1)
+		var cleared: bool = i <= _map_best_room
+		var current: bool = (not cleared) and i == _map_best_room + 1 and _map_best_room < 8
+		if cleared or current:
+			_btns.append({"rect": Rect2(x - dot - 6.0, y - dot - 6.0, dot * 2.0 + 12.0, dot * 2.0 + 12.0), "label": "", "on_press": Callable(self, "_on_map_tapped").bind(i), "dead": false, "map_dot": true})
+
+func _on_map_tapped(room: int) -> void:
+	map_replay.emit(room)
+
+
 func show_shop(data: Dictionary = {}) -> void:
 	screen_name = "shop"
 	clear_btns()
-	_update_shop(data)
+	_shop = data
+	_update_shop_cached()
 
 func update_shop(data: Dictionary) -> void:
 	if screen_name != "shop":
 		return
-	_update_shop(data)
+	_shop = data
+	_update_shop_cached()
 
-func _update_shop(data: Dictionary) -> void:
+func _update_shop_cached() -> void:
 	clear_btns()
-	var coins: int = data.has("coins") and int(data.coins) or 0
-	var tab: String = data.has("tab") ? String(data.tab) : "upgrades"
 	var cx: float = CENTER_X
-	draw_text("STUNT SCHOOL", TEXT, 48.0, Vector2(cx, 70.0), center=true)
-	draw_text("COINS  " + str(coins), GOLD, 30.0, Vector2(cx, 118.0), center=true)
-	# Tabs.
+	var coins: int = _shop.has("coins") and int(_shop.coins) or 0
+	var tab: String = _shop.has("tab") ? String(_shop.tab) : "upgrades"
+	# Tabs: the selected tab keeps its own callable (harmless re-apply) so it is
+	# drawn as active instead of dead.
 	var ty: float = 168.0
 	var ux: float = cx - 150.0
 	var sx: float = cx + 10.0
 	var selected_up: bool = tab == "upgrades"
-	add_btn(ux - 70.0, ty, 140.0, 46.0, "UPGRADES", selected_up ? null : Callable(self, "_update_shop_tab").bind(coins, "upgrades"))
-	add_btn(sx - 70.0, ty, 140.0, 46.0, "SKINS", not selected_up ? null : Callable(self, "_update_shop_tab").bind(coins, "skins"))
+	add_btn(ux - 70.0, ty, 140.0, 46.0, "UPGRADES", Callable(self, "_update_shop_tab").bind(coins, "upgrades"), selected_up)
+	add_btn(sx - 70.0, ty, 140.0, 46.0, "SKINS", Callable(self, "_update_shop_tab").bind(coins, "skins"), not selected_up)
 	# Items.
 	var iy: float = 236.0
 	var ih: float = 100.0
 	var gap: float = 18.0
 	if tab == "upgrades":
-		var items: Array = data.has("items") and data.items or []
+		var items: Array = _shop.has("items") and _shop.items or []
 		for i in range(items.size()):
 			var item: Dictionary = items[i]
-			var x: float = cx - 260.0 + float(i) * 180.0
-			if x > 1200.0:
-				break
+			var x: float = 24.0 + float(i) * 172.0
 			var level: int = item.has("level") and int(item["level"]) or 0
 			var max_level: int = item.has("max_level") and int(item["max_level"]) or 0
 			var cost: int = item.has("cost") and int(item["cost"]) or 0
@@ -274,13 +302,12 @@ func _update_shop(data: Dictionary) -> void:
 			var desc: String = item.has("desc") and String(item["desc"]) or ""
 			add_shop_item(x, iy, 160.0, ih, name, desc, level, max_level, cost, affordable, maxed,
 				Callable(self, "_on_shop_buy").bind(item.has("id") and String(item["id"]) or ""), affordable and not maxed)
+			x += 172.0 + gap
 	else:
-		var skins: Array = data.has("skins") and data.skins or []
+		var skins: Array = _shop.has("skins") and _shop.skins or []
 		for i in range(skins.size()):
 			var skin: Dictionary = skins[i]
-			var x: float = cx - 220.0 + float(i) * 180.0
-			if x > 1160.0:
-				break
+			var x: float = 24.0 + float(i) * 172.0
 			var name: String = skin.has("name") and String(skin["name"]) or "Skin"
 			var desc: String = skin.has("desc") and String(skin["desc"]) or ""
 			var cost: int = skin.has("cost") and int(skin["cost"]) or 0
@@ -290,6 +317,7 @@ func _update_shop(data: Dictionary) -> void:
 			add_shop_item(x, iy, 160.0, ih, name, desc, owned and 1 or 0, 1, cost, affordable, not owned,
 				owned and (equipped and null or Callable(self, "_on_shop_equip_skin").bind(skin.has("id") and String(skin["id"]) or "")) or Callable(self, "_on_shop_unlock_skin").bind(skin.has("id") and String(skin["id"]) or ""),
 				affordable or owned)
+			x += 172.0 + gap
 	# Back button.
 	add_btn(cx - 60.0, iy + ih + 24.0, 120.0, 46.0, "BACK", Callable(self, "hide_shop"))
 
@@ -328,11 +356,11 @@ func get_screen() -> String:
 
 # --- Button helpers ---
 
-func add_btn(x: float, y: float, w: float, h: float, label: String, on_press: Callable) -> void:
-	if on_press == null:
-		return
+func add_btn(x: float, y: float, w: float, h: float, label: String, on_press: Callable, selected: bool = false) -> void:
+	# Buttons are always recorded so _draw_buttons can render them; null on_press
+	# means a visible-but-locked control (e.g. a locked map dot) — never a dead link.
 	var rect: Rect2 = Rect2(x, y, w, h)
-	_btns.append({"rect": rect, "label": label, "on_press": on_press})
+	_btns.append({"rect": rect, "label": label, "on_press": on_press, "dead": on_press == null, "selected": selected})
 
 func clear_btns() -> void:
 	_btns.clear()
@@ -396,6 +424,8 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 			emit_signal("resume_pressed")
 		elif s == "shop":
 			emit_signal("shop_closed")
+		elif s == "map":
+			emit_signal("title_pressed")
 	elif kc == KEY_P:
 		var s: String = screen_name
 		if s == "gameplay":
@@ -430,6 +460,12 @@ func _process(delta: float) -> void:
 		if _hint_timer >= _hint_duration:
 			_hint_timer = 0.0
 			_hint_text = ""
+	# Celebration timer: counts up while a new-best game-over is on screen.
+	if screen_name == "gameover" and _over_new_best:
+		_celebrate_timer = clampf(_celebrate_timer + delta, 0.0, 2.0)
+	else:
+		_celebrate_timer = 0.0
+
 	# Toasts decay.
 	var i: int = 0
 	while i < _toasts.size():
@@ -445,6 +481,9 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var sz: Vector2 = get_viewport_rect().size
 	draw_rect(Rect2(Vector2.ZERO, sz), BG)
+	# All interactive buttons are drawn here so every screen stays frame-stable
+	# (previously buttons were recorded but never redrawn after show_*).
+	_draw_buttons()
 	var s: String = screen_name
 	if s == "title":
 		_draw_title(sz)
@@ -458,6 +497,8 @@ func _draw() -> void:
 		_draw_pause(sz)
 	elif s == "shop":
 		_draw_shop(sz)
+	elif s == "map":
+		_draw_map(sz)
 	# Transient overlays (drawn on top of any screen).
 	_draw_banner(sz)
 	_draw_hint(sz)
@@ -466,6 +507,31 @@ func _draw() -> void:
 	if _ad_busy:
 		_draw_rect(Rect2(Vector2.ZERO, sz), Color(BG, 0.55))
 		draw_text("AD", RED, 48.0, Vector2(CENTER_X, CENTER_Y), center=true)
+
+# Draw every interactive button (frame-stable). Cards, shop items and map dots
+# are drawn by their own screen drawers and are skipped here.
+func _draw_buttons() -> void:
+	for b in _btns:
+		var rect: Rect2 = b.has("rect") and b.rect or Rect2()
+		if rect.size == Vector2.ZERO:
+			continue
+		if b.has("card") and b.card:
+			continue
+		if b.has("shop_item") and b.shop_item:
+			continue
+		if b.has("map_dot") and b.map_dot:
+			continue
+		var active: bool = b.on_press != null
+		var selected: bool = b.has("selected") and b.selected
+		var dead: bool = b.has("dead") and b.dead
+		var fill: Color = active and PANEL or Color(PANEL.r, PANEL.g, PANEL.b, 0.35)
+		var border: Color = selected and GOLD or (dead and DIM or (active and CYAN or DIM))
+		var label_color: Color = (selected or active) and not dead and TEXT or DIM
+		draw_rect(rect, fill, true, 8.0)
+		draw_rect(rect, border, false, 2.0)
+		var label: String = b.has("label") and String(b.label) or ""
+		if label != "":
+			draw_text(label, label_color, 22.0, rect.position + rect.size * 0.5, center=true)
 
 # Draw one mode card on the title screen (point 83).
 # unlocked: when false the card is dimmed and shows a lock hint; input is still
@@ -494,8 +560,13 @@ func _draw_title(sz: Vector2) -> void:
 	var card_y: float = cy + 40.0
 	_draw_mode_card(start_x, card_y, card_w, card_h, "ROOMS", "BEST %d" % [_title_best_score], VIOLET, true)
 	_draw_mode_card(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", "BEST %dm" % [_title_endless_best], GOLD, _title_endless_unlocked)
-	_draw_mode_card(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", "BEST %d" % [_title_daily_best], DIM, true)
+	var daily_sub: String = "BEST %d" % [_title_daily_best]
+	if _title_daily_streak > 0:
+		daily_sub = daily_sub + "  •  STREAK %d" % [_title_daily_streak]
+	_draw_mode_card(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_sub, DIM, true)
 	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 20.0, Vector2(cx, sz.y - 44.0), center=true)
+	# Point 90: version + credits line.
+	draw_text("RAGDOLL RICOCHET  v%s  •  synth sfx & music  •  procedural art" % [_title_version], DIM, 14.0, Vector2(cx, sz.y - 18.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Top-left: room + flicks.
@@ -572,20 +643,215 @@ func _draw_draft(sz: Vector2) -> void:
 	if payout != "":
 		draw_text(payout, GOLD, 26.0, Vector2(cx, 116.0), center=true)
 	draw_text("PICK A CARD", CYAN, 36.0, Vector2(cx, 154.0), center=true)
+	# Card panels: frame-stable, drawn every frame from the cached choices.
+	var i: int = 0
+	while i < _draft_choices.size():
+		var b: Dictionary = {}
+		var j: int = 0
+		while j < _btns.size():
+			var cand: Dictionary = _btns[j]
+			if cand.has("card") and cand.card and int(cand.index) == i:
+				b = cand
+				break
+			j += 1
+		if b.has("rect"):
+			var rect: Rect2 = b.rect
+			var choice: Dictionary = _draft_choices[i]
+			var color: Color = NVConfig.hex(String(choice.has("color") and choice["color"] or "#35E8FF"))
+			var hover: bool = _hover_card == i
+			if hover:
+				draw_rect(rect.grow(8.0), Color(GOLD, 0.25), true, 16.0)
+			draw_rect(rect, PANEL, true, 10.0)
+			draw_rect(rect, hover and GOLD or color, false, 3.0)
+			draw_text(String(choice.has("name") and choice["name"] or "CARD"), TEXT, 26.0, Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + 80.0), center=true)
+			draw_text(str(String(choice.has("rarity") and choice["rarity"] or "common")).upper(), color, 16.0, Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + 122.0), center=true)
+			var tagline: String = String(choice.has("tagline") and choice["tagline"] or "")
+			if tagline != "":
+				draw_text(tagline, DIM, 16.0, Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + 150.0), center=true)
+			var desc: String = String(choice.has("desc") and choice["desc"] or "")
+			if desc != "":
+				if desc.length() > 26:
+					desc = desc.substr(0, 24) + "..."
+				draw_text(desc, TEXT, 14.0, Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + 182.0), center=true)
+		i += 1
 	draw_text("1-2-3-4 pick  •  REROLL swaps", DIM, 18.0, Vector2(cx, sz.y - 40.0), center=true)
 
+func _draw_celebration(center: Vector2) -> void:
+	# Point 88: confetti burst for a new best run, drawn on the UI layer so it
+	# shows over the game-over panel (world-layer fx would be hidden behind it).
+	if _celebrate_timer <= 0.0:
+		return
+	var alpha: float = clampf(1.0 - _celebrate_timer / 1.5, 0.0, 1.0)
+	if alpha <= 0.0:
+		return
+	for i in range(10):
+		var a: float = float(i) * 0.62831853 + _celebrate_timer * 2.0
+		var r: float = 20.0 + _celebrate_timer * 110.0
+		var p: Vector2 = center + Vector2(cos(a), sin(a)) * r
+		var c: Color = (i % 2 == 0) and GOLD or CYAN
+		draw_circle(p, 3.0, Color(c.r, c.g, c.b, alpha * 0.9))
+
 func _draw_gameover(sz: Vector2) -> void:
-	# Static content drawn in show_game_over; keep minimal here for dynamic values.
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 60.0
+	var victory: bool = _last_over_data.has("victory") and _last_over_data["victory"]
+	var reason: String = _last_over_data.has("reason") and String(_last_over_data["reason"]) or ""
+	var score: int = _last_over_data.has("score") and int(_last_over_data["score"]) or 0
+	var rooms: int = _last_over_data.has("rooms") and int(_last_over_data["rooms"]) or 0
+	var best_flick: int = _last_over_data.has("best_flick") and int(_last_over_data["best_flick"]) or 0
+	var time: float = _last_over_data.has("time") and float(_last_over_data["time"]) or 0.0
+	var coins: int = _last_over_data.has("coins") and int(_last_over_data["coins"]) or 0
+	var best_score: int = _last_over_data.has("best_score") and int(_last_over_data["best_score"]) or 0
+	var is_new_best: bool = _last_over_data.has("is_new_best") and _last_over_data["is_new_best"]
+	var endless: bool = _last_over_data.has("endless") and _last_over_data["endless"]
+	var daily: bool = _last_over_data.has("daily") and _last_over_data["daily"]
+	var daily_streak: int = _last_over_data.has("daily_streak") and int(_last_over_data["daily_streak"]) or 0
+
+	var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
+	var title_color: Color = victory and GOLD or RED
+	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 130.0), center=true)
+	draw_text(reason, DIM, 30.0, Vector2(cx, cy - 70.0), center=true)
+	# Result card panel (point 47).
+	var card: Rect2 = Rect2(cx - 310.0, cy - 140.0, 620.0, 320.0)
+	draw_rect(card, PANEL, true, 10.0)
+	draw_rect(card, title_color, false, 2.0)
+	# Celebration confetti for a new best run (point 88).
+	if is_new_best:
+		_draw_celebration(Vector2(cx, cy - 60.0))
+
+	# Stat grid.
+	var stats_y: float = cy + 20.0
+	draw_text("SCORE  " + str(score), TEXT, 28.0, Vector2(cx - 250.0, stats_y))
+	draw_text("ROOMS  " + str(rooms), TEXT, 28.0, Vector2(cx - 40.0, stats_y))
+	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
+	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
+	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
+	draw_text("BEST  " + str(best_score), VIOLET, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
+	if endless:
+		var dist_m: int = int(floor(float(_last_over_data.has("distance") and _last_over_data["distance"] or 0.0) / 100.0))
+		draw_text("DIST  %dm" % [dist_m], GOLD, 28.0, Vector2(cx - 250.0, stats_y + 80.0))
+	if daily and daily_streak > 0:
+		draw_text("DAILY STREAK: %d" % [daily_streak], CYAN, 20.0, Vector2(cx + 190.0, stats_y + 80.0))
+	if is_new_best:
+		var nb_pulse: float = 1.0 + 0.2 * sin(_celebrate_timer * 8.0)
+		var nb_size: float = 34.0 * nb_pulse
+		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, stats_y + 120.0), center=true)
+		draw_text("BEST SCORE %d" % [best_score], GOLD, 22.0, Vector2(cx, stats_y + 150.0), center=true)
 
 func _draw_pause(sz: Vector2) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y
+	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 100.0), center=true)
 
 func _draw_shop(sz: Vector2) -> void:
-	# Static content drawn in _update_shop; keep minimal here.
-	pass
+	var cx: float = CENTER_X
+	draw_text("STUNT SCHOOL", TEXT, 48.0, Vector2(cx, 70.0), center=true)
+	var coins: int = _shop.has("coins") and int(_shop.coins) or 0
+	draw_text("COINS  " + str(coins), GOLD, 30.0, Vector2(cx, 118.0), center=true)
+	var tab: String = _shop.has("tab") ? String(_shop.tab) : "upgrades"
+	if tab == "upgrades":
+		_draw_upgrade_row()
+	else:
+		_draw_skin_row()
+
+func _draw_map(sz: Vector2) -> void:
+	var cx: float = CENTER_X
+	draw_text("PROGRESS MAP", TEXT, 48.0, Vector2(cx, 86.0), center=true)
+	if _map_best_room >= 8:
+		draw_text("ALL ROOMS CLEARED — ENDLESS MODE OPEN", GOLD, 24.0, Vector2(cx, 132.0), center=true)
+	elif _map_endless:
+		draw_text("ENDLESS MODE UNLOCKED", GOLD, 24.0, Vector2(cx, 132.0), center=true)
+	var dot: float = 26.0
+	var step: float = 144.0
+	var start_x: float = cx - step * 3.5
+	var y: float = 306.0
+	for i in range(1, 9):
+		var x: float = start_x + step * float(i - 1)
+		var cleared: bool = i <= _map_best_room
+		var current: bool = (not cleared) and i == _map_best_room + 1 and _map_best_room < 8
+		var c: Color = cleared and CYAN or (current and GOLD or DIM)
+		draw_circle(Vector2(x, y), dot + 3.0, SLATE)
+		draw_circle(Vector2(x, y), dot, c)
+		draw_text("ROOM %d" % [i], TEXT, 18.0, Vector2(x, y + 42.0), center=true)
+		draw_text(cleared and "CLEARED" or (current and "NEXT" or "LOCKED"), c, 16.0, Vector2(x, y + 62.0), center=true)
+		if cleared:
+			draw_text("CLICK TO REPLAY", DIM, 14.0, Vector2(x, y + 80.0), center=true)
+	draw_text("CLEARED ROOMS CAN BE REPLAYED FROM THE MAP. KEEP FLICKING TO UNLOCK THE REST.", DIM, 15.0, Vector2(cx, 640.0), center=true)
+
+
+func _draw_upgrade_row() -> void:
+	var iy: float = 236.0
+	var items: Array = _shop.has("items") and _shop.items or []
+	var i: int = 0
+	while i < items.size():
+		var item: Dictionary = items[i]
+		var x: float = 24.0 + float(i) * 172.0
+		var level: int = item.has("level") and int(item["level"]) or 0
+		var max_level: int = item.has("max_level") and int(item["max_level"]) or 0
+		var cost: int = item.has("cost") and int(item["cost"]) or 0
+		var affordable: bool = item.has("affordable") and item["affordable"] or false
+		var maxed: bool = item.has("maxed") and item["maxed"] or false
+		var name: String = item.has("name") and String(item["name"]) or "Upgrade"
+		var desc: String = item.has("desc") and String(item["desc"]) or ""
+		if desc.length() > 26:
+			desc = desc.substr(0, 24) + "..."
+		var can_act: bool = item.has("can_act") and item["can_act"] or false
+		var c: Color = maxed and GOLD or (can_act and CYAN or DIM)
+		var rect: Rect2 = Rect2(x, 236.0, 160.0, 100.0)
+		draw_rect(rect, PANEL, true, 10.0)
+		draw_rect(rect, c, false, 2.0)
+		draw_text(name, TEXT, 20.0, Vector2(x + 80.0, 254.0), center=true)
+		draw_text(desc, DIM, 13.0, Vector2(x + 80.0, 276.0), center=true)
+		var p: int = 0
+		while p < max_level:
+			draw_circle(Vector2(x + 20.0 + float(p) * 14.0, 298.0), 4.0, p < level and CYAN or DIM)
+			p += 1
+		var state_text: String = maxed and "MAXED" or (can_act and "BUY %d" % [cost] or "%d COINS" % [cost])
+		draw_text(state_text, c, 17.0, Vector2(x + 80.0, 320.0), center=true)
+		i += 1
+
+func _draw_skin_row() -> void:
+	var iy: float = 236.0
+	var skins: Array = _shop.has("skins") and _shop.skins or []
+	var i: int = 0
+	while i < skins.size():
+		var skin: Dictionary = skins[i]
+		var x: float = 24.0 + float(i) * 172.0
+		var owned: bool = skin.has("owned") and skin["owned"] or false
+		var equipped: bool = skin.has("equipped") and skin["equipped"] or false
+		var affordable: bool = skin.has("affordable") and skin["affordable"] or false
+		var cost: int = skin.has("cost") and int(skin["cost"]) or 0
+		var name: String = skin.has("name") and String(skin["name"]) or "Skin"
+		var desc: String = skin.has("desc") and String(skin["desc"]) or ""
+		var locked: bool = not owned
+		var can_act: bool = owned and not equipped or (not owned and affordable)
+		var c: Color = owned and (equipped and GOLD or CYAN) or (affordable and CYAN or DIM)
+		var rect: Rect2 = Rect2(x, iy, 160.0, 100.0)
+		draw_rect(rect, PANEL, true, 10.0)
+		draw_rect(rect, c, false, 2.0)
+		draw_text(name, TEXT, 20.0, Vector2(x + 80.0, 252.0), center=true)
+		# Scarf preview: head + body + scarf stream. Locked skins draw as dim silhouettes
+		# with the exact unlock goal shown underneath.
+		var sx: float = x + 40.0
+		var sy: float = 292.0
+		var bc: Color = locked and DIM or NVConfig.hex(String(skin.has("body") and skin["body"] or "#35E8FF"))
+		var sc: Color = locked and DIM or NVConfig.hex(String(skin.has("scarf") and skin["scarf"] or "#35E8FF"))
+		draw_circle(Vector2(sx, sy - 10.0), 8.0, bc)
+		draw_rect(Rect2(sx - 9.0, sy, 18.0, 14.0), bc, true, 3.0)
+		draw_line(Vector2(sx + 9.0, sy + 4.0), Vector2(sx + 20.0, sy - 6.0), sc, 5.0)
+		if locked:
+			draw_rect(Rect2(sx - 2.0, sy - 14.0, 10.0, 10.0), DIM, true, 2.0)
+			draw_circle(Vector2(sx + 3.0, sy - 16.0), 4.0, DIM)
+		if desc.length() > 26:
+			desc = desc.substr(0, 24) + "..."
+		draw_text(desc, DIM, 13.0, Vector2(x + 80.0, 278.0), center=true)
+		var state_text: String = equipped and "EQUIPPED" or (owned and "EQUIP" or (affordable and "UNLOCK %d" % [cost] or "%d COINS" % [cost]))
+		draw_text(state_text, c, 17.0, Vector2(x + 80.0, 310.0), center=true)
+		if locked:
+			draw_text("GOAL: UNLOCK WITH COINS", DIM, 13.0, Vector2(x + 80.0, 328.0), center=true)
+		i += 1
+
+
 
 func _draw_banner(sz: Vector2) -> void:
 	if _banner_timer <= 0.0 or _banner_text == "":

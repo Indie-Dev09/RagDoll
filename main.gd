@@ -43,6 +43,18 @@ var pit_save_used_ever: bool = false
 var endless_mode: bool = false
 var endless_level: int = 0
 
+# Point 89: deaths in the current room; after 3, an optional (never forced)
+# slow-mo aim assist is offered via the S key or the pause menu.
+var deaths_in_room: int = 0
+var slow_mo_offered: bool = false
+var slow_mo_active: bool = false
+
+# Point 92: rewarded revive, once per run, hooks only.
+var revive_used_this_run: bool = false
+
+# Point 90: build version shown on the title screen.
+const VERSION: String = "1.0.0"
+
 # Room flick economy
 var flicks_left: int = 3
 var flicks_max: int = 3
@@ -182,6 +194,10 @@ func _ready() -> void:
 	ui.flash_pressed.connect(_toggle_flash)
 	ui.dots_pressed.connect(_toggle_dots)
 	ui.grain_pressed.connect(_toggle_film_grain)
+	ui.map_pressed.connect(_show_map)
+	ui.map_replay.connect(_start_run_at)
+	ui.revive_pressed.connect(_on_revive)
+	ui.slow_mo_pressed.connect(_toggle_slow_mo)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -210,6 +226,13 @@ func _ready() -> void:
 
 	ui.show_title(_title_data())
 	portal.notify_ready()
+
+func _notification(what: int) -> void:
+	# Point 84: auto-pause when the window loses focus. Never auto-resume — the
+	# player resumes intentionally from the pause menu.
+	if what == MainLoop.NOTIFICATION_WM_FOCUS_OUT:
+		if state == GameState.PLAYING:
+			_pause_game()
 
 # Build gameplay layers (world, hazards, ragdoll, fx) once, lazily on first run start.
 # Keeping this out of _ready() keeps the title screen lightweight for startup memory.
@@ -243,7 +266,9 @@ func _build_world() -> void:
 
 # --- Run flow ---
 
-func _new_run(daily_run: bool) -> void:
+# One-time run initialization: seed, wallet, goals, modifiers. Then _load_room()
+# places the doll at the first room, or any room for a map replay (point 85).
+func _begin_run(daily_run: bool) -> void:
 	# Build gameplay layers lazily on first run start (keeps title-screen memory low).
 	if world == null:
 		_build_world()
@@ -252,7 +277,7 @@ func _new_run(daily_run: bool) -> void:
 		audio.init()
 		_audio_initialized = true
 	daily = daily_run
-	daily_key = NVConfig.daily_seed_string()
+	daily_key = NVConfig.daily_seed_string() if daily else ""
 	run_seed = daily_key.hash() if daily else Time.get_ticks_msec().to_int()
 	score = 0
 	coins_run = 0
@@ -266,6 +291,15 @@ func _new_run(daily_run: bool) -> void:
 	flicks_bonus_next = 0
 	interstitial_shown = false
 	rerolls_left = save.get_upgrade_level("reroll")
+	# Point 89: per-room death counter and slow-mo offer reset each run.
+	deaths_in_room = 0
+	slow_mo_offered = false
+	slow_mo_active = false
+	revive_used_this_run = false
+	get_tree().paused = false
+	get_tree().time_scale = 1.0
+	if hazard_layer != null:
+		hazard_layer.time_scale(1.0)
 	state = GameState.PLAYING
 	_run_start_time = Time.get_ticks_msec() / 1000.0
 	_first_10s_hook_done = false
@@ -275,7 +309,23 @@ func _new_run(daily_run: bool) -> void:
 	_run_path = []
 	_best_distance = save.best_distance  # persisted endless best (point 49)
 	_next_distance_banner = 100.0
+
+func _new_run(daily_run: bool) -> void:
+	_begin_run(daily_run)
 	_load_room(1)
+	ui.show_gameplay()
+	portal.gameplay_start()
+	audio.set_music_playing(true)
+
+# Point 85: replay any cleared room straight from the progress map. Starts a run
+# at the given room (practice), endless flags off.
+func _start_run_at(room: int) -> void:
+	if state == GameState.PLAYING:
+		return
+	endless_mode = false
+	endless_level = 0
+	_begin_run(false)
+	_load_room(clamp(room, 1, ROOMS_TOTAL))
 	ui.show_gameplay()
 	portal.gameplay_start()
 	audio.set_music_playing(true)
@@ -331,6 +381,15 @@ func _load_room(index: int) -> void:
 	flicks_bonus_next = 0
 	flicks_max = flicks_left
 	pit_saves_left = save.get_upgrade_level("helmet") + int(stacks.get("safety_helmet", 0))
+	# Point 89: per-room death counter and slow-mo offer reset each room.
+	deaths_in_room = 0
+	slow_mo_offered = false
+	slow_mo_active = false
+	# Point 84: restore normal speed if a slow-mo room carries over.
+	get_tree().time_scale = 1.0
+	if hazard_layer != null:
+		hazard_layer.time_scale(1.0)
+	_slow_mo_until = 0.0
 	style_chain = style_base
 	style_timer = 0.0
 	_update_hud()
@@ -740,12 +799,14 @@ func _clear_room() -> void:
 		else:
 			endless_level += 1
 		# Endless mode continues: draft for next room instead of ending the run.
+		_draft_choices = _pick_draft_cards()
 		_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
-		ui.show_draft(_pick_draft_cards(), current_room, _last_payout_text, _can_reroll())
+		ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll())
 		return
 
 	_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
-	ui.show_draft(_pick_draft_cards(), current_room, _last_payout_text, _can_reroll())
+	_draft_choices = _pick_draft_cards()
+	ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll())
 
 # --- Goals ladder (point 34) ---
 
@@ -875,6 +936,7 @@ func _end_run(victory: bool) -> void:
 	state = GameState.OVER
 	hazard_layer.set_paused(true)
 	audio.set_music_playing(false)
+	portal.gameplay_stop()
 
 	var is_new_best: bool = save.record_run(score, rooms_cleared_run, impacts_total, coins_run, daily if daily else "", victory)
 
@@ -899,9 +961,12 @@ func _end_run(victory: bool) -> void:
 
 	if coins_run >= 100:
 		_unlock("coin_100")
+	var _daily_streak: int = save.daily_streak
 	if daily:
 		_unlock("daily_done")
 		save.mark_daily_done(daily_key)
+		# Point 86: daily streak (consecutive days with a daily run).
+		_daily_streak = save.update_daily_streak(daily_key)
 
 	var reason: String = "ALL 8 ROOMS CLEARED" if victory else wipeout_reason
 	_last_over_data = {
@@ -917,7 +982,15 @@ func _end_run(victory: bool) -> void:
 		"best_score": save.best_score,
 		"is_new_best": is_new_best,
 		"daily": daily,
+		"daily_streak": _daily_streak,
+		# Point 92: rewarded revive offer, once per run, hooks only.
+		"revive": not victory and not revive_used_this_run,
 	}
+	# Point 88: best-run celebration — banner + confetti (drawn by ui_layer).
+	if is_new_best:
+		audio.play("new_best")
+		ui.show_banner("NEW BEST RUN!", NVConfig.COLORS.gold, "BEST SCORE %d" % [save.best_score], 4.0)
+
 	ui.show_game_over(_last_over_data)
 
 	if dist_new_best:
@@ -929,6 +1002,11 @@ func _end_run(victory: bool) -> void:
 
 func _wipeout(reason: String) -> void:
 	wipeout_reason = reason
+	# Point 89: count deaths in this room; after 3, offer optional slow-mo assist.
+	deaths_in_room += 1
+	if deaths_in_room >= 3 and not slow_mo_offered:
+		slow_mo_offered = true
+		ui.show_banner("SLOW-MO AIM ASSIST — OPTIONAL", NVConfig.COLORS.gold, "Press S to toggle slow motion", 6.0)
 	_end_run(victory: false)
 
 # --- Pause / title / shop ---
@@ -938,6 +1016,7 @@ func _pause_game() -> void:
 		return
 	state = GameState.PAUSED
 	get_tree().paused = true
+	portal.gameplay_stop()
 	_refresh_pause()
 
 func _resume_game() -> void:
@@ -945,12 +1024,14 @@ func _resume_game() -> void:
 		return
 	state = GameState.PLAYING
 	get_tree().paused = false
+	portal.gameplay_start()
 	ui.hide_pause()
 
 func _goto_title() -> void:
 	get_tree().paused = false
 	state = GameState.TITLE
 	audio.set_music_playing(false)
+	portal.gameplay_stop()
 	ui.hide_draft()
 	ui.hide_pause()
 	ui.show_title(_title_data())
@@ -1011,6 +1092,8 @@ func _shop_data() -> Dictionary:
 			"owned": save.skins.has(id),
 			"equipped": save.equipped_skin == id,
 			"affordable": save.coins >= int(skin["cost"]),
+			"body": String(skin.has("body") and skin["body"] or "#35E8FF"),
+			"scarf": String(skin.has("scarf") and skin["scarf"] or "#35E8FF"),
 		})
 	return {"coins": save.coins, "tab": "upgrades", "items": items, "skins": skins}
 
@@ -1018,7 +1101,8 @@ func _reroll_draft() -> void:
 	if state != GameState.DRAFT or rerolls_left <= 0:
 		return
 	rerolls_left -= 1
-	ui.show_draft(_pick_draft_cards(), current_room, _last_payout_text, _can_reroll())
+	_draft_choices = _pick_draft_cards()
+	ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll())
 
 # --- Global keys ---
 
@@ -1037,6 +1121,9 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 			_toggle_mute()
 		KEY_G:
 			_toggle_ghost()
+		KEY_S:
+			if state == GameState.PLAYING:
+				_toggle_slow_mo()
 		# Enter / Space on title and game over are handled by ui_layer.
 
 func _toggle_mute() -> void:
@@ -1066,6 +1153,8 @@ func _toggle_mute() -> void:
 			"reduce_flash": save.reduce_flash,
 			"larger_aim_dots": save.larger_aim_dots,
 		"film_grain": save.film_grain,
+		"slow_mo": slow_mo_active,
+		"slow_mo_offered": slow_mo_offered,
 		}
 
 	func _toggle_shake() -> void:
@@ -1083,10 +1172,60 @@ func _toggle_mute() -> void:
 		save.save_data()
 		_refresh_pause()
 
-	func _toggle_film_grain() -> void:
-		save.film_grain = not save.film_grain
-		save.save_data()
+func _toggle_film_grain() -> void:
+	save.film_grain = not save.film_grain
+	save.save_data()
+	_refresh_pause()
+
+
+func _toggle_slow_mo() -> void:
+	# Point 89: optional slow-mo aim assist. Offered after 3 deaths in a
+	# room; never forced — off by default, opt-in via S key or pause menu.
+	if not slow_mo_offered:
+		return
+	slow_mo_active = not slow_mo_active
+	var f: float = 0.5 if slow_mo_active else 1.0
+	get_tree().time_scale = f
+	if hazard_layer != null:
+		hazard_layer.time_scale(f)
+	if state == GameState.PAUSED:
 		_refresh_pause()
+	ui.show_banner(slow_mo_active and "SLOW-MO ON" or "SLOW-MO OFF", NVConfig.COLORS.cyan, "", 1.5)
+
+# Point 92: rewarded revive. Calls the portal hook; offline / SDK-absent
+# returns false and the run stays over — no real ads wired.
+func _on_revive() -> void:
+	if revive_used_this_run:
+		return
+	var ok: bool = portal.show_rewarded_ad()
+	if ok:
+		_apply_revive()
+	else:
+		ui.push_toast("REVIVE", "Ad not available", NVConfig.COLORS.red, "trophy")
+
+func _apply_revive() -> void:
+	state = GameState.PLAYING
+	get_tree().paused = false
+	hazard_layer.set_paused(false)
+	ragdoll.place(last_rest_pos)
+	ragdoll.freeze_at_rest()
+	settled = true
+	is_launched = false
+	exit_reached_this_room = false
+	flicks_left = max(1, flicks_left)
+	revive_used_this_run = true
+	ui.show_gameplay()
+	ui.show_banner("REVIVED", NVConfig.COLORS.gold, "One more chance", 2.5)
+	_update_hud()
+
+# Point 85: open the progress map from the title screen.
+func _show_map() -> void:
+	if state == GameState.PLAYING or state == GameState.PAUSED:
+		return
+	ui.show_map({
+		"best_room": save.best_room,
+		"endless_unlocked": save.endless_unlocked,
+	})
 
 func _on_audio_enabled_changed(enabled: bool) -> void:
 	audio.set_muted(not enabled)
@@ -1165,6 +1304,8 @@ func _title_data() -> Dictionary:
 		"endless_unlocked": save.endless_unlocked,
 		"endless_best": save.best_distance,
 		"equipped_skin": save.equipped_skin,
+		"version": VERSION,
+		"daily_streak": save.daily_streak,
 	}
 
 func _update_hud() -> void:
@@ -1188,6 +1329,8 @@ func _update_hud() -> void:
 		"best_distance": _best_distance,
 		"endless": endless_mode,
 		"style_pulse": _style_pulse_timer > 0.0,
+		"slow_mo_offered": slow_mo_offered,
+		"slow_mo_active": slow_mo_active,
 	})
 
 # --- Presentation step ---
