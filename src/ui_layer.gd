@@ -54,6 +54,11 @@ signal daily_bonus_pressed()
 signal coach_mark_done(mark: String)
 # Point 158: share score — copy seed+score to clipboard.
 signal share_pressed()
+# Point 170: save backup export / import via clipboard code string.
+signal backup_export_pressed()
+signal backup_import_pressed()
+# Point 169: touch sensitivity slider value.
+signal touch_sensitivity_changed(value: float)
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -157,6 +162,8 @@ var _title_mode_unplayed_today: Dictionary = {}
 # Point 123: mastery stars on the progress map dots.
 var _map_room_stars: Dictionary = {}
 var _map_total_stars: int = 0
+# Point 162: perfect rooms (gold star on cleared map dots).
+var _map_room_perfects: Dictionary = {}
 # Point 128: undo button on the gameplay HUD.
 var _undo_available: bool = false
 # Point 126/127: pause toggle mirrors.
@@ -177,6 +184,14 @@ var _slow_mo: bool = false
 # Game-over celebration (point 88).
 var _over_new_best: bool = false
 var _celebrate_timer: float = 0.0
+# Point 163: revive offer countdown (seconds left).
+var _revive_left: float = 0.0
+var _revive_btn_rect: Rect2 = Rect2()
+# Point 169: touch sensitivity slider state.
+var _sens: float = 1.0
+var _sens_drag: bool = false
+var _sens_track: Rect2 = Rect2()
+var _sens_label_rect: Rect2 = Rect2()
 # Draft cards cached for frame-stable drawing.
 var _draft_choices: Array = []
 # Shop data cache for frame-stable drawing.
@@ -365,6 +380,7 @@ func hide_draft() -> void:
 func show_game_over(data: Dictionary) -> void:
 	screen_name = "gameover"
 	clear_btns()
+	_revive_btn_rect = Rect2()
 	_last_over_data = data
 	var is_new_best: bool = data.has("is_new_best") and data.is_new_best
 	_over_new_best = is_new_best
@@ -376,9 +392,11 @@ func show_game_over(data: Dictionary) -> void:
 	var stats_y: float = cy + 20.0
 	var by: float = stats_y + 160.0
 	if revive:
-		# Point 92: rewarded revive, once per run, hooks only.
+		# Point 163: revive offer — cost shown up front, countdown ring, decline button equal size.
+		_revive_left = 10.0
 		add_btn(cx - 260.0, by, 200.0, 60.0, "PLAY AGAIN", retry_pressed)
-		add_btn(cx + 60.0, by, 200.0, 60.0, "REVIVE", revive_pressed)
+		add_btn(cx + 60.0, by, 200.0, 60.0, "REVIVE %dc" % [data.has("revive_cost") and int(data.revive_cost) or 50], revive_pressed)
+		_revive_btn_rect = Rect2(cx + 60.0, by, 200.0, 60.0)
 	else:
 		if _survey_pending:
 			var sw: float = 140.0
@@ -405,6 +423,8 @@ func show_pause(data: Dictionary = {}) -> void:
 	_pause_session_goal = data.has("session_goal") and String(data["session_goal"]) or ""
 	_ghost = data.has("ghost") and data.ghost
 	_slow_mo = data.has("slow_mo") and data.slow_mo
+	# Point 169: load saved touch sensitivity.
+	_sens = save.touch_sensitivity
 	add_btn(cx - 130.0, cy - 20.0, 260.0, 60.0, "RESUME", resume_pressed)
 	add_btn(cx - 130.0, cy + 52.0, 260.0, 60.0, "RESTART RUN", retry_pressed)
 	add_btn(cx - 130.0, cy + 124.0, 260.0, 60.0, "QUIT TO TITLE", title_pressed)
@@ -438,6 +458,14 @@ func show_pause(data: Dictionary = {}) -> void:
 	var _hint_btn: bool = data.has("hint_available") and data.hint_available
 	if _hint_btn:
 		add_btn(rstart + (rw + rgap) * 3.0, row2, rw, 52.0, "HINT", hint_pressed)
+	# Point 169: touch sensitivity slider row.
+	var sens_row: float = row2 + 76.0
+	_sens_track = Rect2(cx - 200.0, sens_row, 400.0, 10.0)
+	add_btn(cx - 260.0, sens_row - 8.0, 120.0, 26.0, "SENSITIVITY", _noop)
+	add_btn(cx + 140.0, sens_row - 8.0, 120.0, 26.0, "%d%%" % [int(_sens * 100.0)], _noop)
+	# Point 170: backup export / import via clipboard code string.
+	add_btn(cx - 130.0, sens_row + 40.0, 260.0, 52.0, "EXPORT SAVE", Callable(self, "emit_signal").bind("backup_export_pressed"))
+	add_btn(cx - 130.0, sens_row + 104.0, 260.0, 52.0, "IMPORT SAVE", Callable(self, "emit_signal").bind("backup_import_pressed"))
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
@@ -453,6 +481,7 @@ func show_map(data: Dictionary = {}) -> void:
 	_map_endless = bool(data.has("endless_unlocked") and data["endless_unlocked"])
 	_map_tags = data.has("room_tags") and data.room_tags or []
 	_map_room_stars = data.has("room_stars") and data.room_stars or {}
+	_map_room_perfects = data.has("room_perfects") and data.room_perfects or {}
 	_map_total_stars = int(data.has("total_stars") and data["total_stars"] or 0)
 	var cx: float = CENTER_X
 	add_btn(cx - 60.0, 662.0, 120.0, 46.0, "BACK", title_pressed)
@@ -615,6 +644,30 @@ func _gui_input(event: InputEvent) -> void:
 			else:
 				_debug_press = false
 			return
+	# Point 169: touch sensitivity slider drag (pause screen only).
+	if screen_name == "pause" and _sens_track.has_no_area() == false:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			var pos: Vector2 = event.position
+			if _sens_track.has_point(pos):
+				if event.pressed:
+					_sens_drag = true
+					_set_sens_from_pointer(pos)
+				else:
+					_sens_drag = false
+				return
+		elif event is InputEventMouseMotion and _sens_drag:
+			_set_sens_from_pointer(event.position)
+			return
+		elif event is InputEventScreenTouch:
+			var pos: Vector2 = event.position
+			if event.pressed:
+				if _sens_track.has_point(pos):
+					_sens_drag = true
+					_set_sens_from_pointer(pos)
+					return
+			else:
+				_sens_drag = false
+				return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var pos: Vector2 = event.position
 		for b in _btns:
@@ -631,6 +684,22 @@ func _gui_input(event: InputEvent) -> void:
 				if on_press != null:
 					on_press.call()
 				break
+
+# Point 169: map pointer position on the sensitivity track to a value in [0.5, 2.0].
+func _set_sens_from_pointer(pos: Vector2) -> void:
+	var track: Rect2 = _sens_track
+	if track.has_no_area():
+		return
+	var t: float = clampf((pos.x - track.position.x) / track.size.x, 0.0, 1.0)
+	var value: float = lerpf(0.5, 2.0, t)
+	if _sens != value:
+		_sens = value
+		save.touch_sensitivity = value
+		touch_sensitivity_changed.emit(value)
+
+# Point 169: no-op placeholder for signal-bound buttons that need no action.
+func _noop() -> void:
+	pass
 
 func _unhandled_key_input(event: InputEventKey) -> void:
 	if not event.pressed or _ad_busy:
@@ -705,13 +774,16 @@ func _process(delta: float) -> void:
 	# Hint decay.
 	if _hint_timer > 0.0:
 		_hint_timer += delta
-		if _hint_timer >= _hint_duration:
-			_hint_timer = 0.0
-			_hint_text = ""
-# Point 121: debug readout long-press timer (0.6 s on the version line).
-if _debug_press:
-	_debug_press_t += delta
-	var mp: Vector2 = get_viewport().get_mouse_position()
+	if _hint_timer >= _hint_duration:
+		_hint_timer = 0.0
+		_hint_text = ""
+	# Point 163: revive countdown ticks down while the game-over screen is open.
+	if screen_name == "gameover" and _revive_left > 0.0:
+		_revive_left = maxf(_revive_left - delta, 0.0)
+	# Point 121: debug readout long-press timer (0.6 s on the version line).
+	if _debug_press:
+		_debug_press_t += delta
+		var mp: Vector2 = get_viewport().get_mouse_position()
 	if _debug_press_t >= 0.6 and _debug_rect.has_point(mp):
 		_debug_readout = not _debug_readout
 		_debug_press = false
@@ -1210,6 +1282,17 @@ func _draw_gameover(sz: Vector2) -> void:
 	# Point 110: exit survey prompt.
 	if _survey_pending and not is_new_best:
 		draw_text("HOW WAS THE ROOM?", DIM, 20.0, Vector2(cx, 452.0), center=true)
+	# Point 163: revive countdown ring over the REVIVE button (gold, alpha 0.9).
+	if _revive_left > 0.0 and _revive_btn_rect.has_no_area() == false:
+		var ring_center: Vector2 = _revive_btn_rect.position + _revive_btn_rect.size * 0.5
+		var ring_radius: float = 34.0
+		var ring_thickness: float = 4.0
+		var progress: float = clampf(_revive_left / 10.0, 0.0, 1.0)
+		var arc_end: float = -TAU * 0.25 + TAU * progress
+		var arc_color: Color = Color(GOLD.r, GOLD.g, GOLD.b, 0.9)
+		draw_arc(ring_center, ring_radius, ring_thickness, -TAU * 0.25, arc_end, arc_color)
+		var remain: int = int(ceilf(_revive_left))
+		draw_text(str(remain), GOLD, 24.0, ring_center, center=true)
 
 func _draw_pause(sz: Vector2) -> void:
 	var cx: float = CENTER_X
@@ -1218,6 +1301,18 @@ func _draw_pause(sz: Vector2) -> void:
 	# Point 102: next session goal on the pause screen.
 	if _pause_session_goal != "":
 		draw_text(_pause_session_goal, DIM, 17.0, Vector2(cx, cy + 300.0), center=true)
+	# Point 169: touch sensitivity slider — track, fill, handle.
+	var sens_row: float = cy + 386.0
+	var track: Rect2 = _sens_track
+	if not track.has_no_area():
+		draw_rect(track, SLATE, true, 4.0)
+		var fill_w: float = clampf((_sens - 0.5) / 1.5, 0.0, 1.0) * track.size.x
+		var fill: Rect2 = Rect2(track.position.x, track.position.y, fill_w, track.size.y)
+		draw_rect(fill, CYAN, true, 4.0)
+		var hx: float = track.position.x + fill_w
+		var handle: Rect2 = Rect2(hx - 8.0, track.position.y - 6.0, 16.0, 22.0)
+		draw_rect(handle, TEXT, true, 4.0)
+		draw_rect(handle, CYAN, false, 2.0)
 
 func _draw_shop(sz: Vector2) -> void:
 	var cx: float = CENTER_X
@@ -1268,6 +1363,8 @@ func _draw_map(sz: Vector2) -> void:
 			while si < stars:
 				draw_circle(Vector2(sx + float(si) * 18.0, y + 96.0), 5.0, GOLD)
 				si += 1
+			if _map_room_perfects.has(str(i)) and _map_room_perfects[str(i)]:
+				draw_star(Vector2(x, y + 112.0), GOLD, 8.0)
 			draw_text("CLICK TO REPLAY", DIM, 14.0, Vector2(x, y + 120.0), center=true)
 	draw_text("CLEARED ROOMS CAN BE REPLAYED FROM THE MAP. KEEP FLICKING TO UNLOCK THE REST.", DIM, 15.0, Vector2(cx, 640.0), center=true)
 
@@ -1436,3 +1533,12 @@ func _draw_rect_outline(rect: Rect2, color: Color, width: float = 1.0) -> void:
 	draw_line(tr, br, color, width)
 	draw_line(br, bl, color, width)
 	draw_line(bl, tl, color, width)
+
+# Point 162: five-pointed star for perfect-room gold star on map dots.
+func draw_star(center: Vector2, color: Color, radius: float) -> void:
+	var pts: Array = []
+	for i in range(10):
+		var a: float = PI * 2.0 * float(i) / 10.0 - PI * 0.5
+		var r: float = radius if i % 2 == 0 else radius * 0.4
+		pts.append(center + Vector2(cos(a), sin(a)) * r)
+	draw_polygon(pts, [color])

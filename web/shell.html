@@ -291,6 +291,8 @@ window.NVJS = (function () {
 		onSignal: null,
 		initialized: false,
 		initPromise: null,
+		clipboardReady: false,
+		clipboardText: "",
 	};
 
 	function signal(name) {
@@ -497,6 +499,45 @@ window.NVJS = (function () {
 		return 0;
 	}
 
+	// Point 170: save backup clipboard bridge.
+	function clipboardWrite(text) {
+		try {
+			if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+				return navigator.clipboard.writeText(text).then(function() { return 1; }).catch(function() { return 0; });
+			}
+		} catch (e) {}
+		return Promise.resolve(0);
+	}
+
+	function clipboardRequestRead() {
+		try {
+			if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+				return navigator.clipboard.readText().then(function(t) {
+					state.clipboardText = t || "";
+					state.clipboardReady = true;
+					if (typeof window.NVJS.onSignal === 'function') window.NVJS.onSignal(['clipboard_text', state.clipboardText]);
+					return 1;
+				}).catch(function() {
+					state.clipboardReady = true;
+					state.clipboardText = "";
+					return 0;
+				});
+			}
+		} catch (e) {}
+		return Promise.resolve(0);
+	}
+
+	function clipboardReady() {
+		return state.clipboardReady;
+	}
+
+	function clipboardTake() {
+		var t = state.clipboardText;
+		state.clipboardText = "";
+		state.clipboardReady = false;
+		return t;
+	}
+
 	window.addEventListener('pointerdown', function () { focusCanvas(); }, { passive: true });
 	document.addEventListener('keydown', function (e) {
 		var k = e.key;
@@ -542,6 +583,10 @@ window.NVJS = (function () {
 		openFullscreen: openFullscreen,
 		focusCanvas: focusCanvas,
 		share: share,
+		clipboardWrite: clipboardWrite,
+		clipboardRequestRead: clipboardRequestRead,
+		clipboardReady: clipboardReady,
+		clipboardTake: clipboardTake,
 		onSignal: null,
 	};
 })();

@@ -164,7 +164,7 @@ var weekly_challenge_progress: int = 0
 var weekly_challenge_awarded: bool = false
 
 # Point 146: daily bonus chest — once per day, streak-scaled coins.
-var last_daily_bonus_date: String = 
+var last_daily_bonus_date: String = """"""
 var daily_bonus_streak: int = 0
 
 # Point 147: drop-off funnel counters — local only.
@@ -180,6 +180,18 @@ var title_modes_unlocked: Dictionary = {}
 # Point 149: near-miss close-to-best tracking.
 var near_miss_close_best_score: int = 0
 var near_miss_close_shown: bool = false
+	# Point 162: perfect rooms — cleared with zero damage taken.
+	var room_perfects: Dictionary = {}
+	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
+	var touch_sensitivity: float = 1.0
+	# Point 162: perfect rooms — cleared with zero damage taken.
+	var room_perfects: Dictionary = {}
+	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
+	var touch_sensitivity: float = 1.0
+	# Point 162: perfect rooms — cleared with zero damage taken.
+	var room_perfects: Dictionary = {}
+	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
+	var touch_sensitivity: float = 1.0
 
 # Point 150: perf/size guard — no new assets (no new fields needed).
 
@@ -216,6 +228,12 @@ func _reset_defaults() -> void:
 	reduce_motion = false   # point 126
 	haptics = true          # point 127
 	best_distance = 0
+	room_perfects = {}
+	touch_sensitivity = 1.0
+	room_perfects = {}
+	touch_sensitivity = 1.0
+	room_perfects = {}
+	touch_sensitivity = 1.0
 	daily_top5 = []
 	daily_top5_date = ""
 	exit_survey = ""
@@ -550,6 +568,30 @@ func _apply_dict(d: Dictionary) -> void:
 	# Point 149: near-miss close-to-best.
 	near_miss_close_best_score = int(clamp(int(d.get("near_miss_close_best_score", 0)), 0, 1000000))
 	near_miss_close_shown = bool(d.get("near_miss_close_shown", false))
+	# Point 162: perfect-room progress for the map gold star.
+	var raw_perfects: Variant = d.get("room_perfects", {})
+	if typeof(raw_perfects) == TYPE_DICTIONARY:
+		room_perfects = {}
+		for k in raw_perfects.keys():
+			room_perfects[String(k)] = bool(raw_perfects[k])
+	# Point 169: touch sensitivity setting (clamped to a sane range).
+	touch_sensitivity = clamp(float(d.get("touch_sensitivity", 1.0)), 0.5, 2.0)
+	# Point 162: perfect-room progress for the map gold star.
+	var raw_perfects: Variant = d.get("room_perfects", {})
+	if typeof(raw_perfects) == TYPE_DICTIONARY:
+		room_perfects = {}
+		for k in raw_perfects.keys():
+			room_perfects[String(k)] = bool(raw_perfects[k])
+	# Point 169: touch sensitivity setting (clamped to a sane range).
+	touch_sensitivity = clamp(float(d.get("touch_sensitivity", 1.0)), 0.5, 2.0)
+	# Point 162: perfect-room progress for the map gold star.
+	var raw_perfects: Variant = d.get("room_perfects", {})
+	if typeof(raw_perfects) == TYPE_DICTIONARY:
+		room_perfects = {}
+		for k in raw_perfects.keys():
+			room_perfects[String(k)] = bool(raw_perfects[k])
+	# Point 169: touch sensitivity setting (clamped to a sane range).
+	touch_sensitivity = clamp(float(d.get("touch_sensitivity", 1.0)), 0.5, 2.0)
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -691,6 +733,18 @@ func _to_json() -> String:
 		# Point 149: near-miss close-to-best.
 		"near_miss_close_best_score": near_miss_close_best_score,
 		"near_miss_close_shown": near_miss_close_shown,
+		# Point 162: perfect-room progress.
+		"room_perfects": room_perfects,
+		# Point 169: touch sensitivity setting.
+		"touch_sensitivity": touch_sensitivity,
+		# Point 162: perfect-room progress.
+		"room_perfects": room_perfects,
+		# Point 169: touch sensitivity setting.
+		"touch_sensitivity": touch_sensitivity,
+		# Point 162: perfect-room progress.
+		"room_perfects": room_perfects,
+		# Point 169: touch sensitivity setting.
+		"touch_sensitivity": touch_sensitivity,
 		"version": version,
 	}
 	return JSON.stringify(d)
@@ -842,3 +896,105 @@ func _yesterday_string() -> String:
 	var unix: int = int(Time.get_unix_time_from_system()) - 86400
 	var d: Dictionary = Time.get_datetime_dict_from_unix(unix)
 	return "%04d-%02d-%02d" % [d.year, d.month, d.day]
+
+# Point 170: backup code string — hex-encoded JSON of the full save dict,
+# small enough to paste into settings or send to another device.
+func export_code() -> String:
+	var json: String = _to_json()
+	var bytes: PoolByteArray = json.to_utf8()
+	var out: String = ""
+	for i in range(bytes.size()):
+		out = out + "%02x" % [bytes.get(i)]
+	return out
+
+func import_code(code: String) -> bool:
+	if code == "":
+		return false
+	var hex: String = code.strip_edges()
+	if hex.length() % 2 != 0:
+		return false
+	var bytes: PoolByteArray = PoolByteArray()
+	var i: int = 0
+	while i < hex.length():
+		var pair: String = hex.substr(i, 2)
+		var v: int = int(pair, 16)
+		if v < 0:
+			return false
+		bytes.push_back(v)
+		i += 2
+	var text: String = bytes.get_string_from_utf8()
+	var result: Variant = JSON.parse_string(text)
+	if result == null or typeof(result) != TYPE_DICTIONARY:
+		return false
+	_apply_dict(result)
+	save_data()
+	return true
+
+
+# Point 170: backup code string — hex-encoded JSON of the full save dict,
+# small enough to paste into settings or send to another device.
+func export_code() -> String:
+	var json: String = _to_json()
+	var bytes: PoolByteArray = json.to_utf8()
+	var out: String = ""
+	for i in range(bytes.size()):
+		out = out + "%02x" % [bytes.get(i)]
+	return out
+
+func import_code(code: String) -> bool:
+	if code == "":
+		return false
+	var hex: String = code.strip_edges()
+	if hex.length() % 2 != 0:
+		return false
+	var bytes: PoolByteArray = PoolByteArray()
+	var i: int = 0
+	while i < hex.length():
+		var pair: String = hex.substr(i, 2)
+		var v: int = int(pair, 16)
+		if v < 0:
+			return false
+		bytes.push_back(v)
+		i += 2
+	var text: String = bytes.get_string_from_utf8()
+	var result: Variant = JSON.parse_string(text)
+	if result == null or typeof(result) != TYPE_DICTIONARY:
+		return false
+	_apply_dict(result)
+	save_data()
+	return true
+
+
+# Point 170: backup code string — hex-encoded JSON of the full save dict,
+# small enough to paste into settings or send to another device.
+func export_code() -> String:
+	var json: String = _to_json()
+	var bytes: PoolByteArray = json.to_utf8()
+	var out: String = ""
+	for i in range(bytes.size()):
+		out = out + "%02x" % [bytes.get(i)]
+	return out
+
+func import_code(code: String) -> bool:
+	if code == "":
+		return false
+	var hex: String = code.strip_edges()
+	if hex.length() % 2 != 0:
+		return false
+	var bytes: PoolByteArray = PoolByteArray()
+	var i: int = 0
+	while i < hex.length():
+		var pair: String = hex.substr(i, 2)
+		var v: int = int(pair, 16)
+		if v < 0:
+			return false
+		bytes.push_back(v)
+		i += 2
+	var text: String = bytes.get_string_from_utf8()
+	var result: Variant = JSON.parse_string(text)
+	if result == null or typeof(result) != TYPE_DICTIONARY:
+		return false
+	_apply_dict(result)
+	save_data()
+	return true
+

@@ -140,7 +140,7 @@ var _coach_bounce_count: int = 0
 
 # Point 143: failure help — per-room fail count and cause-specific tips.
 var _fail_count_room: int = 0
-var _fail_reason_last: String = 
+var _fail_reason_last: String = ""
 
 # Point 144: first-session goal ladder — 4 stages.
 var _first_session_goal_clear_room1: bool = false
@@ -167,9 +167,23 @@ var _title_first_clear_done: bool = false
 
 # Point 149: near-miss close-to-best.
 var _near_miss_close_best_score: int = 0
+# Point 162: perfect-room state (zero damage taken on a cleared room).
+var _room_damaged: bool = false
+# Point 165: previous-attempt ghost trail per room (faint dots, same room).
+var _room_ghost_last: Dictionary = {}
+# Point 163: revive offer countdown (seconds left).
+var _revive_left: float = 0.0
+# Point 164: combo milestones already paid (toast + shower shown once).
+var _combo_milestones_paid: Dictionary = {5: false, 10: false, 20: false}
+# Point 170: clipboard backup import in flight.
+var _import_awaiting: bool = false
+# True while the current drag came from the screen (touch).
+var _touch_drag: bool = false
 
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
+# Point 163: rewarded revive cost in coins (deducted when accepted).
+const REVIVE_COST: int = 50
 
 # Room flick economy
 var flicks_left: int = 3
@@ -338,6 +352,11 @@ func _ready() -> void:
 	ui.daily_bonus_pressed.connect(_on_daily_bonus_pressed)
 	ui.coach_mark_done.connect(_on_coach_mark_done)
 	ui.share_pressed.connect(_on_share_pressed)
+	# Point 170: save backup export / import via clipboard code string.
+	ui.backup_export_pressed.connect(_on_backup_export)
+	ui.backup_import_pressed.connect(_on_backup_import)
+	# Point 169: touch sensitivity slider.
+	ui.touch_sensitivity_changed.connect(_on_touch_sensitivity_changed)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -482,6 +501,10 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	ui.set_undo_available(false)
 	# Point 131: per-run revive invulnerability resets.
 	_revive_invuln_until = 0.0
+	# Point 164: combo milestone popups reset each run.
+	_combo_milestones_paid = {5: false, 10: false, 20: false}
+	# Point 170: no clipboard import in flight at run start.
+	_import_awaiting = false
 	# Point 134: one-minute reach saver — track room1 start time only for room 1.
 	if current_room == 1:
 		_room1_start_time = Time.get_ticks_msec() / 1000.0
@@ -570,9 +593,14 @@ func _load_room(index: int) -> void:
 	hazard_layer.reset_near_miss()
 	# Time of day keyframes over rooms/distance (point 44):
 	# dawn -> golden hour -> dusk -> deep night as the run pushes into endless.
-	var tod: float = clampf(float(current_room - 1) / 12.0, 0.0, 1.0)
+	# Point 161: biome tint shifts every 5 rooms — sunset -> dusk -> night —
+	# banding on top of the smooth endless creep.
+	var band: int = (current_room - 1) / 5
+	var tod: float = clampf(float(band) * 0.25, 0.0, 1.0)
 	if endless_mode:
-		tod = max(tod, 1.0 - 0.25 / (1.0 + float(endless_level) * 0.5))
+		var _e: float = clampf(1.0 - 0.25 / (1.0 + float(endless_level) * 0.5), 0.0, 1.0)
+		var _eband: int = (endless_level - 1) / 5
+		tod = max(tod, max(clampf(float(_eband) * 0.25, 0.0, 1.0), _e))
 	_time_of_day = clampf(tod, 0.0, 0.95)
 
 	last_rest_pos = room.rest
@@ -587,6 +615,8 @@ func _load_room(index: int) -> void:
 	flight_timer = 0.0
 	flicks_used_room = 0
 	flick_impacts = 0
+	# Point 162: a room is perfect only if the doll takes no damage in it.
+	_room_damaged = false
 	flicks_left = room.flicks + save.get_upgrade_level("flicks") + int(stacks.get("second_wind", 0)) + flicks_bonus_next
 	flicks_bonus_next = 0
 	flicks_max = flicks_left
@@ -641,6 +671,7 @@ func _input(event: InputEvent) -> void:
 				pull_anchor = _current_anchor()
 				dragging = true
 			else:
+				_touch_drag = false
 				_try_launch()
 	elif event is InputEventScreenTouch:
 		if event.pressed:
@@ -648,7 +679,9 @@ func _input(event: InputEvent) -> void:
 			drag_end = event.position
 			pull_anchor = _current_anchor()
 			dragging = true
+			_touch_drag = true
 		else:
+			_touch_drag = false
 			_try_launch()
 	elif event is InputEventMouseMotion and dragging:
 		drag_end = event.position
@@ -664,6 +697,9 @@ func _try_launch() -> void:
 	dragging = false
 	var pull: Vector2 = drag_start - drag_end
 	var dist: float = pull.length()
+	# Point 169: touch pulls are scaled by the saved sensitivity setting.
+	if _touch_drag:
+		dist = dist * save.touch_sensitivity
 	if dist < PHYSICS.min_pull:
 		_update_hud()
 		return                          # cancelled, no flick spent
@@ -695,6 +731,8 @@ func _try_launch() -> void:
 		fx_layer.ring(pull_anchor, 40.0, NVConfig.COLORS.gold, 0.2, 4.0)
 		style_chain = clamp(style_chain + 1, 0, 8)
 		style_timer = 0.0
+		# Point 164: combo milestone popups (voice-less) + capped coin shower.
+		_check_combo_milestone()
 		_update_hud()
 
 	# First-10-seconds hook: opening room guarantees a huge launch + coin arc + confetti.
@@ -882,6 +920,7 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 		return
 	# Point 113: remember where the failure happened (near-miss retry check).
 	_fail_pos = ragdoll.get_center()
+	_room_damaged = true
 	is_launched = false
 	ragdoll.place(last_rest_pos)
 	ragdoll.freeze_at_rest()
@@ -908,6 +947,7 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		return
 	if speed < 90.0:
 		return
+	_room_damaged = true
 
 	impacts_total += 1
 	_check_goals()
@@ -922,6 +962,8 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 
 	style_chain = clamp(style_chain + 1, 0, 8)
 	style_timer = 0.0
+	# Point 164: combo milestone popups (voice-less) + capped coin shower.
+	_check_combo_milestone()
 	style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
 	# Point 104: refill combo meter on every impact.
 	_combo_meter = clampf(_combo_meter + 15.0, 0.0, 100.0)
@@ -1080,6 +1122,12 @@ func _on_exit_reached() -> void:
 	# Point 102: perfect landing — exit reached with zero impacts this room.
 	if flick_impacts == 0:
 		_session_perfects += 1
+	# Point 162: perfect room — cleared with zero damage taken this room.
+	if not _room_damaged and flicks_used_room > 0:
+		var _rk: String = str(current_room)
+		if not save.room_perfects.has(_rk):
+			save.room_perfects[_rk] = true
+			save.save_data()
 	# Point 106: beat-the-ghost bonus.
 	if _room_ghost_best.has(current_room):
 		_var_room_clear_time: float = Time.get_ticks_msec() / 1000.0 - _room_start_time
@@ -1196,6 +1244,8 @@ func _clear_room() -> void:
 	if _var_room_now < _var_ghost_best and _run_path.size() > 10:
 		_room_ghost_best[current_room] = _var_room_now
 		_room_ghosts[current_room] = _run_path.duplicate()
+	# Point 165: keep this attempt's path as the faint previous-try ghost trail.
+	_keep_ghost_last()
 
 	_unlock("first_clear")
 	if current_room == 4:
@@ -1531,6 +1581,8 @@ func _end_run(victory: bool) -> void:
 		"exit_survey": _exit_survey,
 		# Point 137: double-coins opt-in — once per run, supported-guarded.
 		"double_coins_ok": not victory and not save.double_coins_this_run,
+		# Point 163: revive offer cost shown on the game-over screen.
+		"revive_cost": REVIVE_COST,
 	}
 	# Point 88: best-run celebration — banner + confetti (drawn by ui_layer).
 	if is_new_best:
@@ -1545,6 +1597,9 @@ func _end_run(victory: bool) -> void:
 		_combo_bonus_paid = true
 		ui.push_toast("COMBO BONUS", "+%d coins" % [_var_bonus], NVConfig.COLORS.gold, "trophy")
 	_update_hud()
+
+	# Point 165: remember this attempt's path for the faint ghost trail.
+	_keep_ghost_last()
 
 	ui.show_game_over(_last_over_data)
 
@@ -1752,6 +1807,7 @@ func _pause_data() -> Dictionary:
 		"high_contrast": save.high_contrast,
 		"haptics": save.haptics,
 		"larger_aim_dots": save.larger_aim_dots,
+		"touch_sensitivity": save.touch_sensitivity,
 	"film_grain": save.film_grain,
 	"slow_mo": slow_mo_active,
 	"slow_mo_offered": slow_mo_offered,
@@ -2280,6 +2336,16 @@ func _process(delta: float) -> void:
 		_combo_meter = maxf(_combo_meter - delta * 10.0, 0.0)
 	_update_hud()
 
+	# Point 170: clipboard backup import (readText resolves after a user gesture).
+	if _import_awaiting and portal.clipboard_ready():
+		_import_awaiting = false
+		var _code: String = portal.clipboard_take()
+		if save.import_code(_code):
+			ui.push_toast("SAVE RESTORED", "Backup imported from clipboard", NVConfig.COLORS.gold, "trophy")
+			ui.show_title(_title_data())
+		else:
+			ui.push_toast("IMPORT FAILED", "Invalid backup code", NVConfig.COLORS.red, "trophy")
+
 	# Point 108: unlock pacing — first scarf ~5 min, second ~20 min.
 	_var_session_elapsed: float = Time.get_ticks_msec() / 1000.0 - _session_start_time
 	if _var_session_elapsed > 300.0 and _session_unlocks == 0:
@@ -2327,11 +2393,11 @@ func _process(delta: float) -> void:
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
-		# Ghost recording (point 46): trace this run's flights for the best ghost.
-		if endless_mode:
-			_run_path.push_back(ragdoll.get_center())
-			if _run_path.size() > 3000:
-				_run_path.remove_at(0)
+		# Ghost recording (points 46 + 165): trace flights for the best ghost and the
+		# previous-attempt trail, capped to keep memory lean.
+		_run_path.push_back(ragdoll.get_center())
+		if _run_path.size() > 3000:
+			_run_path.remove_at(0)
 		# Distance banners every 100m (1 m = 100 px).
 		while _distance_run >= _next_distance_banner * 100.0:
 			ui.show_banner("%dm" % [int(_next_distance_banner)], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 2.0)
@@ -2655,6 +2721,15 @@ func _draw() -> void:
 					var _gp: Vector2 = center + (_gp_path[_i] + gco - center) * zoom
 					draw_circle(_gp, 2.0 * zoom, _gcol)
 
+		# Point 165: previous-attempt ghost trail — faint dots of the last try in this room.
+		if save.ghost_enabled and _room_ghost_last.has(current_room) and state == GameState.PLAYING:
+			var _lp_path: Array = _room_ghost_last[current_room]
+			if _lp_path.size() > 0:
+				var _lcol: Color = NVConfig.COLORS["cyan"]
+				_lcol.a = 0.15
+				for _li in range(0, _lp_path.size(), 6):
+					var _lp: Vector2 = center + (_lp_path[_li] + gco - center) * zoom
+					draw_circle(_lp, 2.0 * zoom, _lcol)
 
 		# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
 
@@ -2698,3 +2773,37 @@ func _draw() -> void:
 				var gy: float = float(_draw_rng.randi_range(0, int(sz.y)))
 				var gw2: float = float(_draw_rng.randi_range(1, 3))
 				draw_rect(Rect2(gx, gy, gw2, gw2), Color(NVConfig.COLORS["ink"], grain_alpha))
+
+# Point 165: bounded ring buffer of per-room attempt paths (faint ghost trail).
+func _keep_ghost_last() -> void:
+	if _run_path.size() <= 10:
+		return
+	_room_ghost_last[current_room] = _run_path.duplicate()
+	var _gk: Array = _room_ghost_last.keys()
+	while _gk.size() > 12:
+		_room_ghost_last.erase(_gk[0])
+		_gk = _room_ghost_last.keys()
+
+# Point 164: voice-less combo milestone popups at x5 / x10 / x20 with a capped shower.
+func _check_combo_milestone() -> void:
+	if _combo_milestones_paid.has(style_chain) and not _combo_milestones_paid[style_chain]:
+		_combo_milestones_paid[style_chain] = true
+		ui.push_toast("COMBO x%d" % [style_chain], "", NVConfig.COLORS.gold, "trophy")
+		fx_layer.confetti_burst(ragdoll.get_center(), 12, 300.0, 1.0, NVConfig.COLORS.gold)
+
+# Point 170: save backup export — copy the code string to the clipboard.
+func _on_backup_export() -> void:
+	var _code: String = save.export_code()
+	portal.clipboard_write(_code)
+	ui.push_toast("SAVE CODE COPIED", "Paste to back up your save", NVConfig.COLORS.cyan, "trophy")
+
+# Point 170: save backup import — read the clipboard code string.
+func _on_backup_import() -> void:
+	_import_awaiting = true
+	portal.clipboard_request_read()
+	ui.push_toast("IMPORT SAVE", "Reading clipboard…", NVConfig.COLORS.cyan, "trophy")
+
+# Point 169 / 170: touch sensitivity slider value changed from the pause screen.
+func _on_touch_sensitivity_changed(value: float) -> void:
+	save.touch_sensitivity = clampf(value, 0.5, 2.0)
+	save.save_data()

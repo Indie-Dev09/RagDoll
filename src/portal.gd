@@ -5,6 +5,8 @@ signal ad_state_changed(active: bool)
 signal audio_enabled_changed(enabled: bool)
 signal pause_requested()
 signal resume_requested()
+# Point 170: save backup clipboard bridge.
+signal clipboard_ready(text: String)
 
 var _booted: bool = false
 var _web: bool = false
@@ -13,6 +15,7 @@ var _ad_busy: bool = false
 var _gameplay_active: bool = false
 var _audio_enabled: bool = true
 var _gdsignal_cb: Variant = null
+var _clipboard_text: String = ""
 
 func boot() -> void:
 	if _booted:
@@ -86,6 +89,26 @@ func share(text: String) -> void:
 	var js_text: String = text.replace("\"", "\\\"")
 	_eval("(window.NVJS && window.NVJS.share) ? window.NVJS.share(\"%s\") : 0" % [js_text])
 
+# Point 170: save backup export / import via clipboard code string.
+func clipboard_write(text: String) -> void:
+	if not _web:
+		return
+	var js_text: String = text.replace("\"", "\\\"")
+	_eval("(navigator.clipboard && navigator.clipboard.writeText) ? navigator.clipboard.writeText(\"%s\") : Promise.resolve()" % [js_text])
+
+func clipboard_request_read() -> void:
+	if not _web:
+		return
+	_eval("(navigator.clipboard && navigator.clipboard.readText) ? navigator.clipboard.readText().then(t => window.NVJS.onSignal(['clipboard_text', t])).catch(e => window.NVJS.onSignal(['clipboard_text', ''])) : window.NVJS.onSignal(['clipboard_text', ''])")
+
+func clipboard_take() -> String:
+	var t: String = _clipboard_text
+	_clipboard_text = ""
+	return t
+
+func clipboard_ready() -> bool:
+	return _clipboard_text != ""
+
 func is_ad_busy() -> bool:
 	return _ad_busy
 
@@ -122,6 +145,10 @@ func _on_js_signal(args: Array) -> void:
 		"audio_off":
 			_audio_enabled = false
 			audio_enabled_changed.emit(false)
+		"clipboard_text":
+			if args.size() >= 2:
+				_clipboard_text = String(args[1])
+				clipboard_ready.emit(_clipboard_text)
 
 func _call(fn_name: String) -> void:
 	if not _web:
