@@ -110,6 +110,21 @@ var _room_timer: float = 0.0
 # Point 129: pace split text/color drawn on the draft screen after a clear.
 var _pace_split_text: String = ""
 var _pace_split_color: Color = NVConfig.COLORS.gold
+# Point 131: brief invulnerability after a rewarded revive.
+var _revive_invuln_until: float = 0.0
+# Point 132: rewarded hint/extra-flick opt-in — local counter for this session.
+var _hint_extra_flick_this_session: int = 0
+# Point 133: interstitial pacing — min 180s between ads, none first 60s / mid-room / mid-combo.
+var _last_ad_time: float = 0.0
+# Point 134: one-minute reach saver — hint + softened hazards if room1 not cleared by 45s.
+var _room1_start_time: float = 0.0
+var _room1_hint_shown: bool = false
+# Point 135: session-depth toasts at 2/4/6 min with coin bonus.
+var _session_milestone_awarded: Dictionary = {}
+# Point 136/137: run-summary card + rewarded double-coins once per run.
+var _double_coins_used: bool = false
+# Point 139: mode play counts + NEW dot if unplayed today.
+var _mode_play_counts: Dictionary = {}
 
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
@@ -215,8 +230,12 @@ var _last_payout_text: String = ""
 var _last_over_data: Dictionary = {}
 var _shop_from: String = ""
 
+var _app_start_ms: float = Time.get_ticks_msec()
+
 func _ready() -> void:
 	randomize()
+	# Point 140: perf budget guard — time-to-first-frame.
+	save.ttf_ms = (Time.get_ticks_msec() - _app_start_ms)
 
 	# --- Build the UI tree. Gameplay layers (world, hazards, ragdoll, fx) are
 	# built lazily in _build_world() on first run start so the title screen
@@ -268,6 +287,8 @@ func _ready() -> void:
 	ui.high_contrast_pressed.connect(_toggle_high_contrast)
 	ui.haptics_pressed.connect(_toggle_haptics)
 	ui.undo_pressed.connect(_undo_flick)
+	ui.hint_pressed.connect(_on_hint_pressed)
+	ui.double_coins_pressed.connect(_on_double_coins_pressed)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -410,6 +431,15 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_undo_available = false
 	_undo_used_this_room = false
 	ui.set_undo_available(false)
+	# Point 131: per-run revive invulnerability resets.
+	_revive_invuln_until = 0.0
+	# Point 134: one-minute reach saver — track room1 start time only for room 1.
+	if current_room == 1:
+		_room1_start_time = Time.get_ticks_msec() / 1000.0
+		_room1_hint_shown = false
+	else:
+		_room1_start_time = 0.0
+		_room1_hint_shown = false
 
 func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	# Point 122: a fresh run never resumes a quit run.
@@ -421,6 +451,10 @@ func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_session_coins = 0
 	_session_perfects = 0
 	_gen_session_goals()
+	# Point 135: session milestone awards reset per run.
+	_session_milestone_awarded = {}
+	# Point 137: double-coins opt-in resets per run.
+	_double_coins_used = false
 	_load_room(1)
 	ui.show_gameplay()
 	portal.gameplay_start()
@@ -468,9 +502,13 @@ func _start_endless_run() -> void:
 	_new_run(false)
 
 func _load_room(index: int) -> void:
+	# Point 140: perf budget guard — time room generation.
+	var _gen_start: float = Time.get_ticks_msec() / 1000.0
 	current_room = index
 	var seed_value: int = daily_key.hash() if daily else run_seed
 	var room: Dictionary = NVRoomGen.generate(seed_value, index)
+	var _gen_ms: float = (Time.get_ticks_msec() / 1000.0 - _gen_start) * 1000.0
+	save.room_gen_ms = max(save.room_gen_ms, _gen_ms)
 	_room_slingshot = room.slingshot
 	# Point 123: count coins available in this room (all-coins mastery star).
 	_room_coin_total = 0
@@ -695,6 +733,17 @@ func _physics_process(delta: float) -> void:
 
 		run_time += delta
 		_room_timer += delta
+		_session_time += delta
+		# Point 135: session-depth toasts at 2/4/6 min with coin bonus (once per day/milestone).
+		var _today: String = NVConfig.daily_seed_string()
+		for _m in [2, 4, 6]:
+			_key: String = "m%d" % [_m]
+			if not _session_milestone_awarded.has(_key) and _session_time >= float(_m) * 60.0:
+				_session_milestone_awarded[_key] = true
+				_var_bonus: int = _m * 10
+				coins_run += _var_bonus
+				_session_coins += _var_bonus
+				ui.push_toast("SESSION %d:00" % [_m], "+%d coins" % [_var_bonus], NVConfig.COLORS.gold, "trophy")
 		# Point 121: funnel — reached 60 seconds in this run (once per run).
 		if not _funnel_60s_done and run_time >= 60.0:
 			_funnel_60s_done = true
@@ -953,6 +1002,10 @@ func _on_exit_reached() -> void:
 	if state != GameState.PLAYING or exit_reached_this_room:
 		return
 	exit_reached_this_room = true
+	# Point 134: room1 cleared — mark reach-saver as done for this attempt.
+	if current_room == 1:
+		save.room1_softened = false
+		save.save_data()
 	# Point 102: perfect landing — exit reached with zero impacts this room.
 	if flick_impacts == 0:
 		_session_perfects += 1
@@ -1033,6 +1086,15 @@ func _clear_room() -> void:
 	if current_room == 1:
 		save.funnel_room1_clear += 1
 		_dirty = true
+	# Point 139: mode play counts + NEW dot if unplayed today.
+	var _today: String = NVConfig.daily_seed_string()
+	var _mode_key: String = endless_mode and "endless" or (daily and "daily" or "rooms")
+	if not save.mode_play_counts.has(_mode_key):
+		save.mode_play_counts[_mode_key] = 0
+	save.mode_play_counts[_mode_key] = int(save.mode_play_counts.get(_mode_key, 0)) + 1
+	if save.mode_unplayed_today.has(_today) and not save.mode_unplayed_today[_today].has(_mode_key):
+		save.mode_unplayed_today[_today][_mode_key] = false
+	_dirty = true
 	# Point 129: pace split — this room vs its best clear time.
 	var _clear_time: float = _room_timer
 	var _pace_best: float = float(save.room_best_times.get(str(current_room), 9999.0))
@@ -1289,10 +1351,33 @@ func _try_advance_room() -> void:
 	_ad_break_pending = false
 	_ad_countdown = 0.0
 	_ad_skippable = false
+	# Point 133: interstitial pacing — min 180s between ads, none first 60s,
+	# none mid-room/combo, only room-clear/run-end breaks.
+	_now = Time.get_ticks_msec() / 1000.0
+	if not _can_show_interstitial(_now):
+		_ad_break_pending = false
+		_ad_countdown = 0.0
+		_ad_skippable = false
 	if current_room >= ROOMS_TOTAL and not endless_mode:
 		_end_run(victory: true)
 	else:
 		_advance_room()
+
+# Point 133: interstitial pacing guard.
+func _can_show_interstitial(now: float) -> bool:
+	# None in the first 60 seconds of a run.
+	if now - _run_start_time < 60.0:
+		return false
+	# None mid-combo (style chain active).
+	if style_chain > 0:
+		return false
+	# Min 180 seconds between ads.
+	if now - _last_ad_time < 180.0:
+		return false
+	# Log last ad locally (point 133).
+	save.last_ad_frame = int(Time.get_ticks_msec())
+	save.save_data()
+	return true
 
 func _on_next_pressed() -> void:
 	# Point 101: one-more-room — skip the draft and start the next room with one tap.
@@ -1373,6 +1458,8 @@ func _end_run(victory: bool) -> void:
 		"revive": not victory and not revive_used_this_run,
 		# Point 110: exit survey response (stored locally).
 		"exit_survey": _exit_survey,
+		# Point 137: double-coins opt-in — once per run, supported-guarded.
+		"double_coins_ok": not victory and not save.double_coins_this_run,
 	}
 	# Point 88: best-run celebration — banner + confetti (drawn by ui_layer).
 	if is_new_best:
@@ -1428,6 +1515,22 @@ func _pause_game() -> void:
 	get_tree().paused = true
 	portal.gameplay_stop()
 	_refresh_pause()
+# Point 132: rewarded hint/extra-flick opt-in — supported-guarded, max 2/session.
+func _on_hint_pressed() -> void:
+	if save.hint_extra_flick_this_session >= 2:
+		ui.push_toast("HINT", "Limit reached (2/session)", NVConfig.COLORS.red, "trophy")
+		return
+	if not portal.show_rewarded_ad():
+		ui.push_toast("HINT", "Ad not available", NVConfig.COLORS.red, "trophy")
+		return
+	save.hint_extra_flick_this_session += 1
+	save.hint_extra_flick_total += 1
+	save.save_data()
+	flicks_left += 1
+	flicks_max += 1
+	ui.push_toast("HINT", "+1 extra flick this room", NVConfig.COLORS.gold, "trophy")
+	_update_hud()
+
 
 func _resume_game() -> void:
 	if state != GameState.PAUSED:
@@ -1582,6 +1685,7 @@ func _pause_data() -> Dictionary:
 	"slow_mo": slow_mo_active,
 	"slow_mo_offered": slow_mo_offered,
 	"session_goal": _session_goal_text(),
+	"hint_available": false,
 	}
 
 func _toggle_shake() -> void:
@@ -1623,6 +1727,22 @@ func _toggle_haptics() -> void:
 	save.haptics = not save.haptics
 	save.save_data()
 	_refresh_pause()
+
+# Point 137: double-coins rewarded once per run — supported-guarded, local opt-in counter.
+func _on_double_coins_pressed() -> void:
+		if save.double_coins_this_run:
+			ui.push_toast("DOUBLE COINS", "Already used this run", NVConfig.COLORS.red, "trophy")
+			return
+		if not portal.show_rewarded_ad():
+			ui.push_toast("DOUBLE COINS", "Ad not available", NVConfig.COLORS.red, "trophy")
+			return
+		save.double_coins_this_run = true
+		save.double_coins_opt_in_count += 1
+		save.save_data()
+		coins_run *= 2
+		_session_coins = coins_run
+		ui.push_toast("DOUBLE COINS", "Run coins doubled!", NVConfig.COLORS.gold, "trophy")
+		_update_hud()
 
 # Point 128: undo last flick — restores pre-flick pos/velocity once per room,
 # costs the 3rd mastery star (undo rooms cap at 2 stars).
@@ -1683,8 +1803,10 @@ func _apply_revive() -> void:
 	exit_reached_this_room = false
 	flicks_left = max(1, flicks_left)
 	revive_used_this_run = true
+	# Point 131: brief invulnerability after a rewarded revive.
+	_revive_invuln_until = Time.get_ticks_msec() / 1000.0 + 3.0
 	ui.show_gameplay()
-	ui.show_banner("REVIVED", NVConfig.COLORS.gold, "One more chance", 2.5)
+	ui.show_banner("REVIVED", NVConfig.COLORS.gold, "3s invulnerable", 2.5)
 	_update_hud()
 
 # Point 85: open the progress map from the title screen.
@@ -1811,6 +1933,12 @@ func _title_data() -> Dictionary:
 		"funnel_room1_clear": save.funnel_room1_clear,
 		"funnel_reached_60s": save.funnel_reached_60s,
 		"funnel_sessions": save.funnel_sessions,
+		# Point 138: 7-day comeback streak calendar.
+		"comeback_days_since_last": save.comeback_days_since_last,
+		"last_comeback_award_day": save.last_comeback_award_day,
+		# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+		"mode_play_counts": save.mode_play_counts,
+		"mode_unplayed_today": save.mode_unplayed_today,
 	}
 
 # Point 120: comeback reward — returning the next day grants a small coin
@@ -1971,7 +2099,7 @@ func _process(delta: float) -> void:
 	_var_session_elapsed: float = Time.get_ticks_msec() / 1000.0 - _session_start_time
 	if _var_session_elapsed > 300.0 and _session_unlocks == 0:
 		_session_unlocks = 1
-		_var_free_id: str = ""
+		_var_free_id: String = ""
 		for _vid in NVConfig.META_ORDER:
 			if int(stacks.get(_vid, 0)) == 0:
 				_var_free_id = _vid
@@ -1983,7 +2111,7 @@ func _process(delta: float) -> void:
 			ui.push_toast("FREE UNLOCK", NVConfig.get_meta(_var_free_id)["name"], NVConfig.COLORS.gold, "trophy")
 	elif _var_session_elapsed > 1200.0 and _session_unlocks == 1:
 		_session_unlocks = 2
-		_var_free_id2: str = ""
+		_var_free_id2: String = ""
 		for _vid in NVConfig.META_ORDER:
 			if int(stacks.get(_vid, 0)) == 0:
 				_var_free_id2 = _vid

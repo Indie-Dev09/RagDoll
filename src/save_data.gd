@@ -100,6 +100,44 @@ var weekly_key: String = ""
 # Point 129: per-room best clear times (pace split at exit).
 var room_best_times: Dictionary = {}
 
+# Point 131: rewarded revive once per run, guarded by SDK.
+var revive_used_this_run: bool = false
+
+# Point 132: rewarded hint/extra-flick opt-in (local, max 2/session).
+var hint_extra_flick_this_session: int = 0
+var hint_extra_flick_total: int = 0
+
+# Point 133: interstitial pacing — last ad frame logged locally.
+var last_ad_frame: int = 0
+
+# Point 134: one-minute reach saver state.
+var room1_softened: bool = false
+
+# Point 135: session-depth toasts — milestones at 2/4/6 min with coin bonus.
+var session_2min_awarded: bool = false
+var session_4min_awarded: bool = false
+var session_6min_awarded: bool = false
+var best_session_time: float = 0.0
+
+# Point 136: run-summary card data.
+var last_run_summary: Dictionary = {}
+
+# Point 137: double-coins opt-in — once per run, local counter.
+var double_coins_this_run: bool = false
+var double_coins_opt_in_count: int = 0
+
+# Point 138: 7-day comeback streak calendar on title.
+var comeback_days_since_last: int = 0
+var last_comeback_award_day: int = 0
+
+# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+var mode_play_counts: Dictionary = {}
+var mode_unplayed_today: Dictionary = {}
+
+# Point 140: perf budget debug readout fields.
+var ttf_ms: float = 0.0
+var room_gen_ms: float = 0.0
+
 func _init() -> void:
 	_reset_defaults()
 
@@ -165,6 +203,34 @@ func _reset_defaults() -> void:
 	weekly_key = ""
 	# Point 129: per-room best clear times.
 	room_best_times = {}
+	# Point 131: rewarded revive once per run, guarded by SDK.
+	revive_used_this_run = false
+	# Point 132: rewarded hint/extra-flick opt-in (local, max 2/session).
+	hint_extra_flick_this_session = 0
+	hint_extra_flick_total = 0
+	# Point 133: interstitial pacing — last ad frame logged locally.
+	last_ad_frame = 0
+	# Point 134: one-minute reach saver state.
+	room1_softened = false
+	# Point 135: session-depth toasts — milestones at 2/4/6 min with coin bonus.
+	session_2min_awarded = false
+	session_4min_awarded = false
+	session_6min_awarded = false
+	best_session_time = 0.0
+	# Point 136: run-summary card data.
+	last_run_summary = {}
+	# Point 137: double-coins opt-in — once per run, local counter.
+	double_coins_this_run = false
+	double_coins_opt_in_count = 0
+	# Point 138: 7-day comeback streak calendar on title.
+	comeback_days_since_last = 0
+	last_comeback_award_day = 0
+	# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+	mode_play_counts = {}
+	mode_unplayed_today = {}
+	# Point 140: perf budget debug readout fields.
+	ttf_ms = 0.0
+	room_gen_ms = 0.0
 	version = SAVE_VERSION
 
 func load_data() -> void:
@@ -318,6 +384,46 @@ func _apply_dict(d: Dictionary) -> void:
 			room_best_times[String(k)] = max(0.0, float(raw_best_times[k]))
 	else:
 		room_best_times = {}
+	# Point 131: rewarded revive once per run.
+	revive_used_this_run = bool(d.get("revive_used_this_run", false))
+	# Point 132: rewarded hint/extra-flick opt-in (local, max 2/session).
+	hint_extra_flick_this_session = int(clamp(int(d.get("hint_extra_flick_this_session", 0)), 0, 10000))
+	hint_extra_flick_total = int(clamp(int(d.get("hint_extra_flick_total", 0)), 0, 10000))
+	# Point 133: interstitial pacing — last ad frame logged locally.
+	last_ad_frame = int(clamp(int(d.get("last_ad_frame", 0)), 0, 1000000000))
+	# Point 134: one-minute reach saver state.
+	room1_softened = bool(d.get("room1_softened", false))
+	# Point 135: session-depth toasts — milestones at 2/4/6 min with coin bonus.
+	session_2min_awarded = bool(d.get("session_2min_awarded", false))
+	session_4min_awarded = bool(d.get("session_4min_awarded", false))
+	session_6min_awarded = bool(d.get("session_6min_awarded", false))
+	best_session_time = max(0.0, float(d.get("best_session_time", 0.0)))
+	# Point 136: run-summary card data.
+	last_run_summary = {}
+	# Point 137: double-coins opt-in — once per run, local counter.
+	double_coins_this_run = bool(d.get("double_coins_this_run", false))
+	double_coins_opt_in_count = int(clamp(int(d.get("double_coins_opt_in_count", 0)), 0, 10000))
+	# Point 138: 7-day comeback streak calendar on title.
+	comeback_days_since_last = int(clamp(int(d.get("comeback_days_since_last", 0)), 0, 1000))
+	last_comeback_award_day = int(clamp(int(d.get("last_comeback_award_day", 0)), 0, 1000000))
+	# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+	var raw_mode_counts: Variant = d.get("mode_play_counts", {})
+	if typeof(raw_mode_counts) == TYPE_DICTIONARY:
+		mode_play_counts = {}
+		for k in raw_mode_counts.keys():
+			mode_play_counts[String(k)] = int(clamp(int(raw_mode_counts[k]), 0, 100000))
+	else:
+		mode_play_counts = {}
+	var raw_mode_unplayed: Variant = d.get("mode_unplayed_today", {})
+	if typeof(raw_mode_unplayed) == TYPE_DICTIONARY:
+		mode_unplayed_today = {}
+		for k in raw_mode_unplayed.keys():
+			mode_unplayed_today[String(k)] = bool(raw_mode_unplayed[k])
+	else:
+		mode_unplayed_today = {}
+	# Point 140: perf budget debug readout fields.
+	ttf_ms = max(0.0, float(d.get("ttf_ms", 0.0)))
+	room_gen_ms = max(0.0, float(d.get("room_gen_ms", 0.0)))
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -397,6 +503,34 @@ func _to_json() -> String:
 		"weekly_key": weekly_key,
 		# Point 129: per-room best clear times.
 		"room_best_times": room_best_times,
+		# Point 131: rewarded revive once per run, guarded by SDK.
+		"revive_used_this_run": revive_used_this_run,
+		# Point 132: rewarded hint/extra-flick opt-in (local, max 2/session).
+		"hint_extra_flick_this_session": hint_extra_flick_this_session,
+		"hint_extra_flick_total": hint_extra_flick_total,
+		# Point 133: interstitial pacing — last ad frame logged locally.
+		"last_ad_frame": last_ad_frame,
+		# Point 134: one-minute reach saver state.
+		"room1_softened": room1_softened,
+		# Point 135: session-depth toasts — milestones at 2/4/6 min with coin bonus.
+		"session_2min_awarded": session_2min_awarded,
+		"session_4min_awarded": session_4min_awarded,
+		"session_6min_awarded": session_6min_awarded,
+		"best_session_time": best_session_time,
+		# Point 136: run-summary card data.
+		"last_run_summary": last_run_summary,
+		# Point 137: double-coins opt-in — once per run, local counter.
+		"double_coins_this_run": double_coins_this_run,
+		"double_coins_opt_in_count": double_coins_opt_in_count,
+		# Point 138: 7-day comeback streak calendar on title.
+		"comeback_days_since_last": comeback_days_since_last,
+		"last_comeback_award_day": last_comeback_award_day,
+		# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+		"mode_play_counts": mode_play_counts,
+		"mode_unplayed_today": mode_unplayed_today,
+		# Point 140: perf budget debug readout fields.
+		"ttf_ms": ttf_ms,
+		"room_gen_ms": room_gen_ms,
 		"version": version,
 	}
 	return JSON.stringify(d)

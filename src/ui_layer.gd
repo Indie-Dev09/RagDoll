@@ -31,6 +31,10 @@ signal map_pressed()
 signal map_replay(room: int)
 signal revive_pressed()
 signal slow_mo_pressed()
+# Point 132: rewarded hint/extra flick opt-in on fail/pause.
+signal hint_pressed()
+# Point 137: rewarded double-coins opt-in.
+signal double_coins_pressed()
 signal next_pressed()
 # Point 122: continue card on title.
 signal continue_pressed()
@@ -125,6 +129,12 @@ var _debug_readout: bool = false
 var _debug_press: bool = false
 var _debug_press_t: float = 0.0
 var _debug_rect: Rect2 = Rect2()
+# Point 138: 7-day comeback streak calendar on title.
+var _title_comeback_days: int = 0
+var _title_last_award_day: int = 0
+# Point 139: mode-card play counts + NEW dot if unplayed today.
+var _title_mode_play_counts: Dictionary = {}
+var _title_mode_unplayed_today: Dictionary = {}
 # Point 123: mastery stars on the progress map dots.
 var _map_room_stars: Dictionary = {}
 var _map_total_stars: int = 0
@@ -187,6 +197,12 @@ func show_title(data: Dictionary = {}) -> void:
 	_funnel_room1_clear = data.has("funnel_room1_clear") and int(data["funnel_room1_clear"]) or 0
 	_funnel_reached_60s = data.has("funnel_reached_60s") and int(data["funnel_reached_60s"]) or 0
 	_funnel_sessions = data.has("funnel_sessions") and int(data["funnel_sessions"]) or 0
+	# Point 138: 7-day comeback streak calendar.
+	_title_comeback_days = data.has("comeback_days_since_last") and int(data["comeback_days_since_last"]) or 0
+	_title_last_award_day = data.has("last_comeback_award_day") and int(data["last_comeback_award_day"]) or 0
+	# Point 139: mode-card play counts + NEW dot if unplayed today.
+	_title_mode_play_counts = data.has("mode_play_counts") and data.mode_play_counts or {}
+	_title_mode_unplayed_today = data.has("mode_unplayed_today") and data.mode_unplayed_today or {}
 	# Four big mode cards (points 83/124): Rooms / Endless / Daily Seed / Weekly.
 	var card_w: float = 260.0
 	var card_h: float = 240.0
@@ -194,10 +210,20 @@ func show_title(data: Dictionary = {}) -> void:
 	var total_w: float = card_w * 4.0 + gap * 3.0
 	var start_x: float = (1280.0 - total_w) / 2.0
 	var card_y: float = cy + 30.0
-	add_btn(start_x, card_y, card_w, card_h, "ROOMS", play_pressed)
-	add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", endless_pressed)
-	add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_pressed)
-	add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY", weekly_pressed)
+	var _today: String = NVConfig.daily_seed_string()
+	# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+	var _room_count: int = int(_title_mode_play_counts.get("rooms", 0))
+	var _endless_count: int = int(_title_mode_play_counts.get("endless", 0))
+	var _daily_count: int = int(_title_mode_play_counts.get("daily", 0))
+	var _weekly_count: int = int(_title_mode_play_counts.get("weekly", 0))
+	var _room_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("rooms"))
+	var _endless_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("endless"))
+	var _daily_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("daily"))
+	var _weekly_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("weekly"))
+	add_btn(start_x, card_y, card_w, card_h, "ROOMS %d%s" % [_room_count, _room_new and " NEW" or ""], play_pressed)
+	add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS %d%s" % [_endless_count, _endless_new and " NEW" or ""], endless_pressed)
+	add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""], daily_pressed)
+	add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""], weekly_pressed)
 	# Progress map (point 85).
 	add_btn(SAFE_LEFT, card_y + card_h + 8.0, 100.0, 44.0, "MAP", map_pressed)
 	# Point 122: continue card — one-tap resume of a quit run.
@@ -326,6 +352,9 @@ func show_game_over(data: Dictionary) -> void:
 			add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
 	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", shop_pressed)
 	add_btn(cx - 110.0, by + 140.0, 220.0, 52.0, "TITLE", title_pressed)
+	# Point 137: rewarded double-coins button — once per run, supported-guarded.
+	if data.has("double_coins_ok") and data.double_coins_ok:
+		add_btn(cx - 110.0, by + 204.0, 220.0, 52.0, "DOUBLE COINS", double_coins_pressed)
 
 func show_pause(data: Dictionary = {}) -> void:
 	screen_name = "pause"
@@ -365,6 +394,10 @@ func show_pause(data: Dictionary = {}) -> void:
 	add_btn(rstart, row2, rw, 52.0, _motion and "MOTION: ON" or "MOTION: OFF", motion_pressed)
 	add_btn(rstart + (rw + rgap), row2, rw, 52.0, _high_contrast and "HC: ON" or "HC: OFF", high_contrast_pressed)
 	add_btn(rstart + (rw + rgap) * 2.0, row2, rw, 52.0, _haptics and "HAPTICS: ON" or "HAPTICS: OFF", haptics_pressed)
+	# Point 132: rewarded hint/extra-flick opt-in — supported-guarded, max 2/session.
+	var _hint_btn: bool = data.has("hint_available") and data.hint_available
+	if _hint_btn:
+		add_btn(rstart + (rw + rgap) * 3.0, row2, rw, 52.0, "HINT", hint_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
@@ -744,16 +777,30 @@ func _draw_title(sz: Vector2) -> void:
 	var total_w: float = card_w * 4.0 + gap * 3.0
 	var start_x: float = (1280.0 - total_w) / 2.0
 	var card_y: float = cy + 30.0
-	_draw_mode_card(start_x, card_y, card_w, card_h, "ROOMS", "BEST %d" % [_title_best_score], VIOLET, true)
-	_draw_mode_card(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", "BEST %dm" % [_title_endless_best], GOLD, _title_endless_unlocked)
+	# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
+	var _today: String = NVConfig.daily_seed_string()
+	var _room_count: int = int(_title_mode_play_counts.get("rooms", 0))
+	var _endless_count: int = int(_title_mode_play_counts.get("endless", 0))
+	var _daily_count: int = int(_title_mode_play_counts.get("daily", 0))
+	var _weekly_count: int = int(_title_mode_play_counts.get("weekly", 0))
+	var _room_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("rooms"))
+	var _endless_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("endless"))
+	var _daily_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("daily"))
+	var _weekly_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("weekly"))
+	var _room_title: String = "ROOMS %d%s" % [_room_count, _room_new and " NEW" or ""]
+	var _endless_title: String = "ENDLESS %d%s" % [_endless_count, _endless_new and " NEW" or ""]
+	var _daily_title: String = "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""]
+	var _weekly_title: String = "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""]
+	_draw_mode_card(start_x, card_y, card_w, card_h, _room_title, "BEST %d" % [_title_best_score], VIOLET, true)
+	_draw_mode_card(start_x + (card_w + gap), card_y, card_w, card_h, _endless_title, "BEST %dm" % [_title_endless_best], GOLD, _title_endless_unlocked)
 	var daily_sub: String = "BEST %d" % [_title_daily_best]
 	if _title_daily_streak > 0:
 		daily_sub = daily_sub + "  •  STREAK %d" % [_title_daily_streak]
-	_draw_mode_card(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_sub, DIM, true)
+	_draw_mode_card(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, _daily_title, daily_sub, DIM, true)
 	var weekly_sub: String = "BEST %d" % [_title_weekly_best]
 	if _title_weekly_days_left > 0:
 		weekly_sub = weekly_sub + "  •  %d DAYS LEFT" % [_title_weekly_days_left]
-	_draw_mode_card(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY", weekly_sub, CYAN, true)
+	_draw_mode_card(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, _weekly_title, weekly_sub, CYAN, true)
 	# Point 102: next session goal merged into the controls hint line.
 	var hint_line: String = "DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART"
 	if _title_session_goal != "":
@@ -774,6 +821,9 @@ func _draw_title(sz: Vector2) -> void:
 		draw_text("R1CLR  %d" % [_funnel_room1_clear], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 58.0))
 		draw_text("60S    %d" % [_funnel_reached_60s], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 74.0))
 		draw_text("SESS   %d" % [_funnel_sessions], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 90.0))
+			# Point 140: perf budget debug readout — TTF and room-gen time.
+		draw_text("TTF    %dms" % [int(save.ttf_ms)], TEXT, 16.0, Vector2(ro.x + 220.0, ro.y + 26.0))
+		draw_text("RGEN   %dms" % [int(save.room_gen_ms)], TEXT, 16.0, Vector2(ro.x + 220.0, ro.y + 42.0))
 	# Point 120: comeback chest — returning next day grants a coin chest.
 	# Placed under the Rooms card (always unlocked, cx - 340): its lower panel
 	# is empty, so the chest reads there without colliding with lock text.
@@ -800,6 +850,30 @@ func _draw_title(sz: Vector2) -> void:
 		yester_best = int(first.has("score") and first["score"] or 0)
 	if yester_best > 0:
 		draw_text("BEAT YESTERDAY: %d" % [yester_best], CYAN, 18.0, Vector2(cx, 690.0), center=true)
+	# Point 138: 7-day comeback streak calendar — escalating coins days 2/4/7.
+	if _title_comeback_days > 0 or _title_last_award_day > 0:
+		var cal_y: float = 600.0
+		draw_text("COMEBACK STREAK", DIM, 18.0, Vector2(cx, cal_y - 10.0), center=true)
+		for d in range(2, 8):
+			var day_x: float = cx - 90.0 + float(d - 2) * 30.0
+			var day_color: Color = TEXT
+			var day_label: String = "%d" % [d]
+			if d <= _title_comeback_days:
+				day_color = GOLD
+				day_label = "%d+" % [d]
+			elif d == _title_comeback_days + 1:
+				day_color = CYAN
+				day_label = "%d?" % [d]
+			var coins_award: int = 0
+			if d == 2:
+				coins_award = 25
+			elif d == 4:
+				coins_award = 50
+			elif d == 7:
+				coins_award = 100
+			draw_text(day_label, day_color, 16.0, Vector2(day_x, cal_y + 12.0), center=true)
+			if coins_award > 0:
+				draw_text("%dc" % [coins_award], DIM, 10.0, Vector2(day_x, cal_y + 28.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Top-left: room + flicks.
@@ -1045,6 +1119,14 @@ func _draw_gameover(sz: Vector2) -> void:
 		var nb_size: float = 34.0 * nb_pulse
 		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, stats_y + 120.0), center=true)
 		draw_text("BEST SCORE %d" % [best_score], GOLD, 22.0, Vector2(cx, stats_y + 150.0), center=true)
+	# Point 136: run-summary card — stars + one next action.
+	var total_stars: int = int(_last_over_data.has("total_stars") and _last_over_data["total_stars"] or 0)
+	draw_text("STARS  " + str(total_stars), GOLD, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
+	draw_text("NEXT: " + (_last_over_data.has("next_action") and String(_last_over_data["next_action"]) or "PLAY AGAIN"), DIM, 20.0, Vector2(cx, stats_y + 180.0), center=true)
+	# Point 137: rewarded double-coins — once per run, supported-guarded.
+	var _double_ok: bool = _last_over_data.has("victory") and not _last_over_data["victory"] and _last_over_data.has("double_coins_ok") and _last_over_data["double_coins_ok"]
+	if _double_ok and portal.get_platform_name() != "local":
+		draw_text("DOUBLE COINS? WATCH REWARDED AD", DIM, 20.0, Vector2(cx, stats_y + 210.0), center=true)
 	# Point 110: thanks after the exit survey is answered.
 	if _last_over_data.has("exit_survey") and _last_over_data.exit_survey != "":
 		draw_text("THANKS FOR THE FEEDBACK", GOLD, 18.0, Vector2(cx, 680.0), center=true)
