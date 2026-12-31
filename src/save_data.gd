@@ -43,6 +43,12 @@ var reduce_flash: bool = false
 var larger_aim_dots: bool = false
 var ghost_enabled: bool = false
 var film_grain: bool = false   # point 71: animated film grain toggle (default off to save startup memory)
+# Point 125: high-contrast hazard cues — shape + icon, not colour only.
+var high_contrast: bool = false
+# Point 126: reduced motion — cuts shake / flash / confetti everywhere FX fire.
+var reduce_motion: bool = false
+# Point 127: mobile haptics via guarded navigator.vibrate bridge.
+var haptics: bool = true
 
 # Save format version — used to merge defaults over older saves without wiping progress (point 98).
 var version: int = 2
@@ -63,6 +69,36 @@ var best_streak: int = 0
 var room_best_scores: Dictionary = {}
 # Point 120: comeback reward — last play date for next-day detection.
 var last_play_date: String = ""
+
+# Point 121: first-minute funnel counters (local only, no network SDK).
+var funnel_start: int = 0
+var funnel_first_flick: int = 0
+var funnel_room1_clear: int = 0
+var funnel_reached_60s: int = 0
+var funnel_sessions: int = 0
+
+# Point 122: mid-run continue snapshot (cleared when a run ends).
+var continue_mode: String = ""
+var continue_room: int = 0
+var continue_endless_level: int = 0
+var continue_seed: int = 0
+var continue_daily_key: String = ""
+var continue_weekly_key: String = ""
+var continue_score: int = 0
+var continue_coins: int = 0
+var continue_rooms: int = 0
+var continue_stacks: Dictionary = {}
+
+# Point 123: mastery stars per room (clear / under par flicks / all coins).
+var room_stars: Dictionary = {}
+var total_stars: int = 0
+
+# Point 124: weekly challenge — local best per week key.
+var weekly_best: Dictionary = {}
+var weekly_key: String = ""
+
+# Point 129: per-room best clear times (pace split at exit).
+var room_best_times: Dictionary = {}
 
 func _init() -> void:
 	_reset_defaults()
@@ -93,6 +129,9 @@ func _reset_defaults() -> void:
 	larger_aim_dots = false
 	ghost_enabled = false
 	film_grain = false   # point 71: animated film grain toggle (default off to save startup memory)
+	high_contrast = false   # point 125
+	reduce_motion = false   # point 126
+	haptics = true          # point 127
 	best_distance = 0
 	daily_top5 = []
 	daily_top5_date = ""
@@ -101,6 +140,31 @@ func _reset_defaults() -> void:
 	best_streak = 0
 	room_best_scores = {}
 	last_play_date = ""
+	# Point 121: first-minute funnel counters.
+	funnel_start = 0
+	funnel_first_flick = 0
+	funnel_room1_clear = 0
+	funnel_reached_60s = 0
+	funnel_sessions = 0
+	# Point 122: mid-run continue snapshot.
+	continue_mode = ""
+	continue_room = 0
+	continue_endless_level = 0
+	continue_seed = 0
+	continue_daily_key = ""
+	continue_weekly_key = ""
+	continue_score = 0
+	continue_coins = 0
+	continue_rooms = 0
+	continue_stacks = {}
+	# Point 123: mastery stars.
+	room_stars = {}
+	total_stars = 0
+	# Point 124: weekly challenge.
+	weekly_best = {}
+	weekly_key = ""
+	# Point 129: per-room best clear times.
+	room_best_times = {}
 	version = SAVE_VERSION
 
 func load_data() -> void:
@@ -178,7 +242,10 @@ func _apply_dict(d: Dictionary) -> void:
 	reduce_flash = bool(d.get("reduce_flash", false))
 	larger_aim_dots = bool(d.get("larger_aim_dots", false))
 	ghost_enabled = bool(d.get("ghost_enabled", false))
-	film_grain = bool(d.get("film_grain", False))
+	film_grain = bool(d.get("film_grain", false))
+	high_contrast = bool(d.get("high_contrast", false))
+	reduce_motion = bool(d.get("reduce_motion", false))
+	haptics = bool(d.get("haptics", true))
 	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
 	var raw_top5: Variant = d.get("daily_top5", [])
 	if typeof(raw_top5) == TYPE_ARRAY:
@@ -202,6 +269,55 @@ func _apply_dict(d: Dictionary) -> void:
 	else:
 		room_best_scores = {}
 	last_play_date = String(d.get("last_play_date", ""))
+	# Point 121: first-minute funnel counters.
+	funnel_start = int(clamp(int(d.get("funnel_start", 0)), 0, 1000000))
+	funnel_first_flick = int(clamp(int(d.get("funnel_first_flick", 0)), 0, 1000000))
+	funnel_room1_clear = int(clamp(int(d.get("funnel_room1_clear", 0)), 0, 1000000))
+	funnel_reached_60s = int(clamp(int(d.get("funnel_reached_60s", 0)), 0, 1000000))
+	funnel_sessions = int(clamp(int(d.get("funnel_sessions", 0)), 0, 1000000))
+	# Point 122: mid-run continue snapshot.
+	continue_mode = String(d.get("continue_mode", ""))
+	continue_room = int(clamp(int(d.get("continue_room", 0)), 0, 10000))
+	continue_endless_level = int(clamp(int(d.get("continue_endless_level", 0)), 0, 10000))
+	continue_seed = int(d.get("continue_seed", 0))
+	continue_daily_key = String(d.get("continue_daily_key", ""))
+	continue_weekly_key = String(d.get("continue_weekly_key", ""))
+	continue_score = int(d.get("continue_score", 0))
+	continue_coins = int(d.get("continue_coins", 0))
+	continue_rooms = int(d.get("continue_rooms", 0))
+	var raw_stacks: Variant = d.get("continue_stacks", {})
+	if typeof(raw_stacks) == TYPE_DICTIONARY:
+		continue_stacks = {}
+		for k in raw_stacks.keys():
+			continue_stacks[String(k)] = Variant(raw_stacks[k])
+	else:
+		continue_stacks = {}
+	# Point 123: mastery stars.
+	var raw_room_stars: Variant = d.get("room_stars", {})
+	if typeof(raw_room_stars) == TYPE_DICTIONARY:
+		room_stars = {}
+		for k in raw_room_stars.keys():
+			room_stars[String(k)] = clamp(int(raw_room_stars[k]), 0, 3)
+	else:
+		room_stars = {}
+	total_stars = int(clamp(int(d.get("total_stars", 0)), 0, 10000))
+	# Point 124: weekly challenge.
+	var raw_weekly: Variant = d.get("weekly_best", {})
+	if typeof(raw_weekly) == TYPE_DICTIONARY:
+		weekly_best = {}
+		for k in raw_weekly.keys():
+			weekly_best[String(k)] = int(raw_weekly[k])
+	else:
+		weekly_best = {}
+	weekly_key = String(d.get("weekly_key", ""))
+	# Point 129: per-room best clear times.
+	var raw_best_times: Variant = d.get("room_best_times", {})
+	if typeof(raw_best_times) == TYPE_DICTIONARY:
+		room_best_times = {}
+		for k in raw_best_times.keys():
+			room_best_times[String(k)] = max(0.0, float(raw_best_times[k]))
+	else:
+		room_best_times = {}
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -256,6 +372,31 @@ func _to_json() -> String:
 		"best_streak": best_streak,
 		"room_best_scores": room_best_scores,
 		"last_play_date": last_play_date,
+		# Point 121: first-minute funnel counters.
+		"funnel_start": funnel_start,
+		"funnel_first_flick": funnel_first_flick,
+		"funnel_room1_clear": funnel_room1_clear,
+		"funnel_reached_60s": funnel_reached_60s,
+		"funnel_sessions": funnel_sessions,
+		# Point 122: mid-run continue snapshot.
+		"continue_mode": continue_mode,
+		"continue_room": continue_room,
+		"continue_endless_level": continue_endless_level,
+		"continue_seed": continue_seed,
+		"continue_daily_key": continue_daily_key,
+		"continue_weekly_key": continue_weekly_key,
+		"continue_score": continue_score,
+		"continue_coins": continue_coins,
+		"continue_rooms": continue_rooms,
+		"continue_stacks": continue_stacks,
+		# Point 123: mastery stars.
+		"room_stars": room_stars,
+		"total_stars": total_stars,
+		# Point 124: weekly challenge.
+		"weekly_best": weekly_best,
+		"weekly_key": weekly_key,
+		# Point 129: per-room best clear times.
+		"room_best_times": room_best_times,
 		"version": version,
 	}
 	return JSON.stringify(d)
@@ -305,6 +446,18 @@ func unlock_skin(id: String) -> bool:
 	if not can_unlock_skin(id):
 		return false
 	coins -= int(NVConfig.get_skin(id).cost)
+	skins.append(id)
+	save_data()
+	return true
+
+# Point 123: grant a scarf colour when a star threshold is first reached.
+# No coin cost — stars are the unlock currency.
+func unlock_skin_reward(id: String) -> bool:
+	if skins.has(id):
+		return false
+	var skin: Dictionary = NVConfig.get_skin(id)
+	if skin == {} or skin.empty():
+		return false
 	skins.append(id)
 	save_data()
 	return true

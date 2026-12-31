@@ -32,6 +32,18 @@ signal map_replay(room: int)
 signal revive_pressed()
 signal slow_mo_pressed()
 signal next_pressed()
+# Point 122: continue card on title.
+signal continue_pressed()
+# Point 124: weekly challenge card on title.
+signal weekly_pressed()
+# Point 126: reduced-motion toggle in pause.
+signal motion_pressed()
+# Point 125: high-contrast toggle in pause.
+signal high_contrast_pressed()
+# Point 127: haptics toggle in pause.
+signal haptics_pressed()
+# Point 128: undo button on the gameplay HUD.
+signal undo_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -96,6 +108,34 @@ var _title_daily_streak: int = 0
 # Point 101: next-room teaser on the draft screen.
 var _next_name: String = ""
 var _teaser_kind: String = ""
+# Point 122: continue card offer on title.
+var _title_continue_room: int = 0
+var _title_continue_mode: String = ""
+# Point 124: weekly challenge card on title.
+var _title_weekly_best: int = 0
+var _title_weekly_days_left: int = 0
+# Point 121: funnel counters for the hidden debug readout (long-press version).
+var _funnel_start: int = 0
+var _funnel_first_flick: int = 0
+var _funnel_room1_clear: int = 0
+var _funnel_reached_60s: int = 0
+var _funnel_sessions: int = 0
+# Point 121: debug readout long-press state on title.
+var _debug_readout: bool = false
+var _debug_press: bool = false
+var _debug_press_t: float = 0.0
+var _debug_rect: Rect2 = Rect2()
+# Point 123: mastery stars on the progress map dots.
+var _map_room_stars: Dictionary = {}
+var _map_total_stars: int = 0
+# Point 128: undo button on the gameplay HUD.
+var _undo_available: bool = false
+# Point 126/127: pause toggle mirrors.
+# Point 128: index of the undo button in _btns (set by show_gameplay).
+var _undo_btn_idx: int = -1
+var _motion: bool = false
+var _high_contrast: bool = false
+var _haptics: bool = false
 # Point 102: session goal text shown on title / pause screens.
 var _title_session_goal: String = ""
 var _pause_session_goal: String = ""
@@ -135,18 +175,34 @@ func show_title(data: Dictionary = {}) -> void:
 	_title_daily_top5 = data.has("daily_top5") and data.daily_top5 or []
 	_title_daily_top5_date = data.has("daily_top5_date") and String(data["daily_top5_date"]) or ""
 	_muted = data.has("muted") and data.muted
-	# Three big mode cards (point 83): Rooms / Endless / Daily Seed.
-	var card_w: float = 300.0
-	var card_h: float = 280.0
+	# Point 122: continue card offer.
+	_title_continue_room = data.has("continue_room") and int(data["continue_room"]) or 0
+	_title_continue_mode = data.has("continue_mode") and String(data["continue_mode"]) or ""
+	# Point 124: weekly challenge card.
+	_title_weekly_best = data.has("weekly_best") and int(data["weekly_best"]) or 0
+	_title_weekly_days_left = data.has("weekly_days_left") and int(data["weekly_days_left"]) or 0
+	# Point 121: funnel counters for the hidden debug readout (long-press version).
+	_funnel_start = data.has("funnel_start") and int(data["funnel_start"]) or 0
+	_funnel_first_flick = data.has("funnel_first_flick") and int(data["funnel_first_flick"]) or 0
+	_funnel_room1_clear = data.has("funnel_room1_clear") and int(data["funnel_room1_clear"]) or 0
+	_funnel_reached_60s = data.has("funnel_reached_60s") and int(data["funnel_reached_60s"]) or 0
+	_funnel_sessions = data.has("funnel_sessions") and int(data["funnel_sessions"]) or 0
+	# Four big mode cards (points 83/124): Rooms / Endless / Daily Seed / Weekly.
+	var card_w: float = 260.0
+	var card_h: float = 240.0
 	var gap: float = 40.0
-	var total_w: float = card_w * 3.0 + gap * 2.0
+	var total_w: float = card_w * 4.0 + gap * 3.0
 	var start_x: float = (1280.0 - total_w) / 2.0
-	var card_y: float = cy + 40.0
+	var card_y: float = cy + 30.0
 	add_btn(start_x, card_y, card_w, card_h, "ROOMS", play_pressed)
 	add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", endless_pressed)
 	add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_pressed)
+	add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY", weekly_pressed)
 	# Progress map (point 85).
-	add_btn(SAFE_LEFT, card_y + 40.0, 100.0, 44.0, "MAP", map_pressed)
+	add_btn(SAFE_LEFT, card_y + card_h + 8.0, 100.0, 44.0, "MAP", map_pressed)
+	# Point 122: continue card — one-tap resume of a quit run.
+	if _title_continue_room > 0:
+		add_btn(cx - 200.0, card_y + card_h + 8.0, 400.0, 44.0, "CONTINUE - ROOM %d" % [_title_continue_room], continue_pressed)
 	# Mute button (top right).
 	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 6.0, 48.0, 48.0, muted_icon(_muted), mute_pressed)
 
@@ -155,6 +211,10 @@ func show_gameplay() -> void:
 	clear_btns()
 	add_btn(SAFE_RIGHT - 110.0, SAFE_TOP + 8.0, 100.0, 44.0, "PAUSE", pause_pressed)
 	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 8.0, 48.0, 44.0, muted_icon(_muted), mute_pressed)
+	# Point 128: undo last flick — once per room, costs the 3rd mastery star.
+	# Live only while this room's pre-flick snapshot exists (dead otherwise).
+	_undo_btn_idx = _btns.size()
+	add_btn(SAFE_LEFT, 664.0, 110.0, 44.0, "UNDO", undo_pressed)
 
 func set_hud(hud: Dictionary) -> void:
 	# Update HUD labels. Called from main.gd each frame; labels drawn in _draw().
@@ -172,6 +232,14 @@ func set_hud(hud: Dictionary) -> void:
 					b.label = muted_icon(_muted)
 					break
 
+# Point 128: enable/disable the undo button once a pre-flick snapshot exists.
+func set_undo_available(available: bool) -> void:
+	_undo_available = bool(available)
+	if _undo_btn_idx >= 0 and _undo_btn_idx < _btns.size():
+		var b: Dictionary = _btns[_undo_btn_idx]
+		b.dead = not available
+		b.label = available and "UNDO" or "UNDO --"
+
 var _hud: Dictionary = {}
 var _last_over_data: Dictionary = {}
 # Point 105: room variety tags for the progress map dots.
@@ -181,10 +249,13 @@ var _draft_ghost_best: float = 0.0
 # Point 109: ad-break countdown state shown on the draft screen.
 var _draft_ad_countdown: float = 0.0
 var _draft_ad_skippable: bool = false
+# Point 129: pace split — room timer vs best clear time, shown on draft.
+var _pace_split_text: String = ""
+var _pace_split_color: Color = NVConfig.COLORS.gold
 # Point 110: exit survey shown on the game-over screen.
 var _survey_pending: bool = false
 
-func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool, next_name: String = "", teaser_kind: String = "", ghost_best: float = 0.0, ad_countdown: float = 0.0, ad_skippable: bool = false) -> void:
+func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool, next_name: String = "", teaser_kind: String = "", ghost_best: float = 0.0, ad_countdown: float = 0.0, ad_skippable: bool = false, pace_text: String = "", pace_color: Color = NVConfig.COLORS.gold) -> void:
 	screen_name = "draft"
 	_payout_text = payout_text
 	clear_btns()
@@ -194,6 +265,9 @@ func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool
 	_draft_ghost_best = ghost_best
 	_draft_ad_countdown = ad_countdown
 	_draft_ad_skippable = ad_skippable
+	# Point 129: pace split at exit — room timer vs best clear time.
+	_pace_split_text = pace_text
+	_pace_split_color = pace_color
 	var cx: float = CENTER_X
 	var card_w: float = 280.0
 	var card_h: float = 400.0
@@ -271,6 +345,9 @@ func show_pause(data: Dictionary = {}) -> void:
 	_flash = data.has("reduce_flash") and data.reduce_flash
 	_dots = data.has("larger_aim_dots") and data.larger_aim_dots
 	_grain = data.has("film_grain") and data.film_grain
+	_motion = data.has("reduce_motion") and data.reduce_motion
+	_high_contrast = data.has("high_contrast") and data.high_contrast
+	_haptics = data.has("haptics") and data.haptics
 	var row: float = cy + 256.0
 	var rw: float = 140.0
 	var rgap: float = 10.0
@@ -283,6 +360,11 @@ func show_pause(data: Dictionary = {}) -> void:
 	# never forced; opt-in via this button or the S key.
 	if data.has("slow_mo_offered") and data.slow_mo_offered:
 		add_btn(rstart + (rw + rgap) * 4.0, row, rw, 52.0, _slow_mo and "SLOW-MO: ON" or "SLOW-MO: OFF", slow_mo_pressed)
+	# Point 126/127: reduced-motion / haptics toggles (persisted, no-op desktop for haptics).
+	var row2: float = row + 60.0
+	add_btn(rstart, row2, rw, 52.0, _motion and "MOTION: ON" or "MOTION: OFF", motion_pressed)
+	add_btn(rstart + (rw + rgap), row2, rw, 52.0, _high_contrast and "HC: ON" or "HC: OFF", high_contrast_pressed)
+	add_btn(rstart + (rw + rgap) * 2.0, row2, rw, 52.0, _haptics and "HAPTICS: ON" or "HAPTICS: OFF", haptics_pressed)
 
 func hide_pause() -> void:
 	screen_name = "gameplay"
@@ -297,6 +379,8 @@ func show_map(data: Dictionary = {}) -> void:
 	_map_best_room = int(data.has("best_room") and data["best_room"] or 0)
 	_map_endless = bool(data.has("endless_unlocked") and data["endless_unlocked"])
 	_map_tags = data.has("room_tags") and data.room_tags or []
+	_map_room_stars = data.has("room_stars") and data.room_stars or {}
+	_map_total_stars = int(data.has("total_stars") and data["total_stars"] or 0)
 	var cx: float = CENTER_X
 	add_btn(cx - 60.0, 662.0, 120.0, 46.0, "BACK", title_pressed)
 	var dot: float = 26.0
@@ -448,6 +532,16 @@ func muted_icon(muted: bool) -> String:
 func _gui_input(event: InputEvent) -> void:
 	if _ad_busy:
 		return
+	# Point 121: long-press the version line (0.6 s) to toggle the local funnel readout.
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		var pos: Vector2 = event.position
+		if _debug_rect.has_point(pos):
+			if event.pressed:
+				_debug_press = true
+				_debug_press_t = 0.0
+			else:
+				_debug_press = false
+			return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var pos: Vector2 = event.position
 		for b in _btns:
@@ -541,7 +635,17 @@ func _process(delta: float) -> void:
 		if _hint_timer >= _hint_duration:
 			_hint_timer = 0.0
 			_hint_text = ""
-	# Celebration timer: counts up while a new-best game-over is on screen.
+# Point 121: debug readout long-press timer (0.6 s on the version line).
+if _debug_press:
+	_debug_press_t += delta
+	var mp: Vector2 = get_viewport().get_mouse_position()
+	if _debug_press_t >= 0.6 and _debug_rect.has_point(mp):
+		_debug_readout = not _debug_readout
+		_debug_press = false
+		_debug_press_t = 0.0
+elif _debug_press_t > 0.0:
+	_debug_press_t = 0.0
+# Celebration timer: counts up while a new-best game-over is on screen.
 	if screen_name == "gameover" and _over_new_best:
 		_celebrate_timer = clampf(_celebrate_timer + delta, 0.0, 2.0)
 	else:
@@ -629,25 +733,47 @@ func _draw_mode_card(x: float, y: float, w: float, h: float, title: String, sub:
 
 func _draw_title(sz: Vector2) -> void:
 	var cx: float = CENTER_X
-	var cy: float = CENTER_Y - 40.0
+	var cy: float = CENTER_Y - 20.0
 	draw_text("RAGDOLL RICOCHET", TEXT, 64.0, Vector2(cx, cy - 100.0), center=true)
 	draw_text("FLICK  •  BOUNCE  •  BREAK  •  ESCAPE", DIM, 28.0, Vector2(cx, cy - 24.0), center=true)
-	# Three mode cards (point 83): Rooms / Endless / Daily Seed, each with its best.
-	var card_w: float = 300.0
-	var card_h: float = 280.0
+	# Four mode cards (points 83/124): Rooms / Endless / Daily Seed / Weekly.
+	# Geometry matches show_title() so buttons sit exactly on the drawn cards.
+	var card_w: float = 260.0
+	var card_h: float = 240.0
 	var gap: float = 40.0
-	var total_w: float = card_w * 3.0 + gap * 2.0
+	var total_w: float = card_w * 4.0 + gap * 3.0
 	var start_x: float = (1280.0 - total_w) / 2.0
-	var card_y: float = cy + 40.0
+	var card_y: float = cy + 30.0
 	_draw_mode_card(start_x, card_y, card_w, card_h, "ROOMS", "BEST %d" % [_title_best_score], VIOLET, true)
 	_draw_mode_card(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS", "BEST %dm" % [_title_endless_best], GOLD, _title_endless_unlocked)
 	var daily_sub: String = "BEST %d" % [_title_daily_best]
 	if _title_daily_streak > 0:
 		daily_sub = daily_sub + "  •  STREAK %d" % [_title_daily_streak]
 	_draw_mode_card(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED", daily_sub, DIM, true)
-	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 20.0, Vector2(cx, sz.y - 44.0), center=true)
-	# Point 90: version + credits line.
-	draw_text("RAGDOLL RICOCHET  v%s  •  synth sfx & music  •  procedural art" % [_title_version], DIM, 14.0, Vector2(cx, sz.y - 18.0), center=true)
+	var weekly_sub: String = "BEST %d" % [_title_weekly_best]
+	if _title_weekly_days_left > 0:
+		weekly_sub = weekly_sub + "  •  %d DAYS LEFT" % [_title_weekly_days_left]
+	_draw_mode_card(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY", weekly_sub, CYAN, true)
+	# Point 102: next session goal merged into the controls hint line.
+	var hint_line: String = "DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART"
+	if _title_session_goal != "":
+		hint_line = hint_line + "   |   NEXT SESSION: " + _title_session_goal
+	draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
+	# Point 90: version + credits line. Long-press here (0.6 s) reveals the
+	# Point 121 local funnel counters (hidden debug readout, no network SDK).
+	_debug_rect = Rect2(cx - 260.0, 696.0, 520.0, 30.0)
+	draw_text("RAGDOLL RICOCHET  v%s  •  synth sfx & music  •  procedural art" % [_title_version], DIM, 14.0, Vector2(cx, 706.0), center=true)
+	# Point 121: hidden debug readout (local only, no network SDK).
+	if _debug_readout:
+		var ro: Rect2 = Rect2(cx - 220.0, 150.0, 440.0, 130.0)
+		draw_rect(ro, PANEL, true, 8.0)
+		draw_rect(ro, CYAN, false, 2.0)
+		draw_text("FUNNEL (LOCAL ONLY)", DIM, 16.0, Vector2(ro.x + 10.0, ro.y + 8.0))
+		draw_text("START  %d" % [_funnel_start], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 26.0))
+		draw_text("FLICK  %d" % [_funnel_first_flick], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 42.0))
+		draw_text("R1CLR  %d" % [_funnel_room1_clear], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 58.0))
+		draw_text("60S    %d" % [_funnel_reached_60s], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 74.0))
+		draw_text("SESS   %d" % [_funnel_sessions], TEXT, 16.0, Vector2(ro.x + 10.0, ro.y + 90.0))
 	# Point 120: comeback chest — returning next day grants a coin chest.
 	# Placed under the Rooms card (always unlocked, cx - 340): its lower panel
 	# is empty, so the chest reads there without colliding with lock text.
@@ -659,9 +785,6 @@ func _draw_title(sz: Vector2) -> void:
 		draw_rect(Rect2(chest_x - 26.0, chest_y, 52.0, 34.0), GOLD, false, 2.0)
 		draw_rect(Rect2(chest_x - 14.0, chest_y - 10.0, 28.0, 14.0), GOLD, true, 5.0)
 		draw_text("+%d COINS" % [_title_comeback_coins], GOLD, 24.0, Vector2(chest_x, chest_y + 46.0), center=true)
-	# Point 102: next session goal on the title screen.
-	if _title_session_goal != "":
-		draw_text(_title_session_goal, DIM, 17.0, Vector2(cx, 630.0), center=true)
 	# Point 107: daily top-5 and "beat yesterday" prompt.
 	if _title_daily_top5.size() > 0:
 		draw_text("DAILY TOP 5", DIM, 18.0, Vector2(SAFE_RIGHT, 300.0), right=true)
@@ -676,7 +799,7 @@ func _draw_title(sz: Vector2) -> void:
 		var first: Dictionary = _title_daily_top5[0]
 		yester_best = int(first.has("score") and first["score"] or 0)
 	if yester_best > 0:
-		draw_text("BEAT YESTERDAY: %d" % [yester_best], CYAN, 18.0, Vector2(cx, 678.0), center=true)
+		draw_text("BEAT YESTERDAY: %d" % [yester_best], CYAN, 18.0, Vector2(cx, 690.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Top-left: room + flicks.
@@ -748,6 +871,11 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Time (daily).
 	var time: float = _hud.has("time") and float(_hud["time"]) or 0.0
 	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 144.0), right=true)
+	# Point 129: room timer vs best pace (green ahead of best, red behind).
+	var room_timer: float = _hud.has("room_timer") and float(_hud["room_timer"]) or 0.0
+	var pace_ahead: bool = _hud.has("pace_ahead") and _hud["pace_ahead"]
+	var pace_color: Color = pace_ahead and NVConfig.COLORS.cyan or NVConfig.COLORS.dim
+	draw_text("ROOM  " + fmt("%0.1fs", room_timer), pace_color, 20.0, Vector2(rx, cy + 168.0), right=true)
 	# Distance (endless mode; point 39).
 	var endless: bool = _hud.has("endless") and _hud["endless"]
 	if endless:
@@ -775,6 +903,9 @@ func _draw_draft(sz: Vector2) -> void:
 	# Point 106: ghost best time for this room.
 	if _draft_ghost_best > 0.0:
 		draw_text("GHOST BEST %s" % [fmt("%0.1fs", _draft_ghost_best)], CYAN, 18.0, Vector2(SAFE_RIGHT, 532.0), right=true)
+	# Point 129: pace split — room timer vs best clear time (green ahead, red behind).
+	if _pace_split_text != "":
+		draw_text(_pace_split_text, _pace_split_color, 20.0, Vector2(SAFE_RIGHT, 556.0), right=true)
 	# Point 109: ad-break countdown on the draft screen.
 	if _teaser_kind == "":
 		if _draft_ad_countdown > 0.0:
@@ -943,10 +1074,12 @@ func _draw_shop(sz: Vector2) -> void:
 func _draw_map(sz: Vector2) -> void:
 	var cx: float = CENTER_X
 	draw_text("PROGRESS MAP", TEXT, 48.0, Vector2(cx, 86.0), center=true)
+	# Point 123: mastery stars — total unlocks scarf colours in the shop.
+	draw_text("TOTAL STARS  %d" % [_map_total_stars], GOLD, 22.0, Vector2(cx, 124.0), center=true)
 	if _map_best_room >= 8:
-		draw_text("ALL ROOMS CLEARED — ENDLESS MODE OPEN", GOLD, 24.0, Vector2(cx, 132.0), center=true)
+		draw_text("ALL ROOMS CLEARED — ENDLESS MODE OPEN", GOLD, 24.0, Vector2(cx, 152.0), center=true)
 	elif _map_endless:
-		draw_text("ENDLESS MODE UNLOCKED", GOLD, 24.0, Vector2(cx, 132.0), center=true)
+		draw_text("ENDLESS MODE UNLOCKED", GOLD, 24.0, Vector2(cx, 152.0), center=true)
 	var dot: float = 26.0
 	var step: float = 144.0
 	var start_x: float = cx - step * 3.5
@@ -969,7 +1102,14 @@ func _draw_map(sz: Vector2) -> void:
 				var tcolor: Color = (cleared or current) and NVConfig.hex(String(tag.has("color") and tag["color"] or "#8A93B8")) or DIM
 				draw_text(tname, tcolor, 14.0, Vector2(x, y + 84.0), center=true)
 		if cleared:
-			draw_text("CLICK TO REPLAY", DIM, 14.0, Vector2(x, y + 104.0), center=true)
+			# Point 123: mastery stars on cleared dots (1-3 stars).
+			var stars: int = int(_map_room_stars.has(str(i)) and _map_room_stars[str(i)] or 0)
+			var sx: float = x - float(stars) * 9.0
+			var si: int = 0
+			while si < stars:
+				draw_circle(Vector2(sx + float(si) * 18.0, y + 96.0), 5.0, GOLD)
+				si += 1
+			draw_text("CLICK TO REPLAY", DIM, 14.0, Vector2(x, y + 120.0), center=true)
 	draw_text("CLEARED ROOMS CAN BE REPLAYED FROM THE MAP. KEEP FLICKING TO UNLOCK THE REST.", DIM, 15.0, Vector2(cx, 640.0), center=true)
 
 

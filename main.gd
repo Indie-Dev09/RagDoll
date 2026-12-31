@@ -60,7 +60,7 @@ var _session_perfects: int = 0
 var _session_goals: Array = []
 # Point 104: combo meter (0-100, drains slowly, refills on bounces/coins, bonus at run end).
 var _combo_meter: float = 0.0
-var _combo_bonus_paid: bool = False
+var _combo_bonus_paid: bool = false
 # Point 106: ghost of best run per room.
 var _room_ghosts: Dictionary = {}
 var _room_ghost_best: Dictionary = {}
@@ -70,8 +70,8 @@ var _session_unlocks: int = 0
 var _session_start_time: float = 0.0
 # Point 109: ad-break countdown between runs.
 var _ad_countdown: float = 0.0
-var _ad_skippable: bool = False
-var _ad_break_pending: bool = False
+var _ad_skippable: bool = false
+var _ad_break_pending: bool = false
 # Point 110: exit survey response.
 var _exit_survey: String = ""
 # Point 113: position of the most recent room failure (near-miss retry).
@@ -88,6 +88,28 @@ var _goal_completed: Array = []
 var _frame_time_acc: float = 0.0
 var _frame_samples: int = 0
 var _low_end: bool = false
+
+# Point 121: per-run 60s funnel flag — counted once per run.
+var _funnel_60s_done: bool = false
+# Point 122: continue card offer state on the title screen.
+var _continue_available: bool = false
+# Point 123: coins available vs collected in the current room (all-coins star).
+var _room_coin_total: int = 0
+var _coins_collected_room: int = 0
+# Point 124: weekly challenge state.
+var weekly: bool = false
+var weekly_key: String = ""
+# Point 128: undo — one pre-flick snapshot per room, usable once per room.
+var _undo_available: bool = false
+var _undo_used_this_room: bool = false
+var _undo_snap_pos: Vector2 = Vector2.ZERO
+var _undo_snap_vel: Vector2 = Vector2.ZERO
+var _undo_snap_flicks: int = 3
+# Point 129: room timer for the pace split at exit.
+var _room_timer: float = 0.0
+# Point 129: pace split text/color drawn on the draft screen after a clear.
+var _pace_split_text: String = ""
+var _pace_split_color: Color = NVConfig.COLORS.gold
 
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
@@ -240,6 +262,12 @@ func _ready() -> void:
 	ui.revive_pressed.connect(_on_revive)
 	ui.slow_mo_pressed.connect(_toggle_slow_mo)
 	ui.exit_survey.connect(_on_exit_survey)
+	ui.continue_pressed.connect(_resume_continue)
+	ui.weekly_pressed.connect(_start_weekly_run)
+	ui.motion_pressed.connect(_toggle_motion)
+	ui.high_contrast_pressed.connect(_toggle_high_contrast)
+	ui.haptics_pressed.connect(_toggle_haptics)
+	ui.undo_pressed.connect(_undo_flick)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -314,7 +342,7 @@ func _build_world() -> void:
 
 # One-time run initialization: seed, wallet, goals, modifiers. Then _load_room()
 # places the doll at the first room, or any room for a map replay (point 85).
-func _begin_run(daily_run: bool) -> void:
+func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	# Build gameplay layers lazily on first run start (keeps title-screen memory low).
 	if world == null:
 		_build_world()
@@ -323,8 +351,10 @@ func _begin_run(daily_run: bool) -> void:
 		audio.init()
 		_audio_initialized = true
 	daily = daily_run
+	weekly = weekly_run
 	daily_key = NVConfig.daily_seed_string() if daily else ""
-	run_seed = daily_key.hash() if daily else Time.get_ticks_msec().to_int()
+	weekly_key = NVConfig.weekly_seed_string() if weekly else ""
+	run_seed = weekly_key.hash() if weekly else (daily_key.hash() if daily else Time.get_ticks_msec().to_int())
 	score = 0
 	coins_run = 0
 	impacts_total = 0
@@ -357,7 +387,7 @@ func _begin_run(daily_run: bool) -> void:
 	_next_distance_banner = 100.0
 	# Point 104: reset combo meter for new run.
 	_combo_meter = 0.0
-	_combo_bonus_paid = False
+	_combo_bonus_paid = false
 	# Point 106: record room start time for ghost timing.
 	_room_start_time = Time.get_ticks_msec() / 1000.0
 	# Point 108: unlock pacing tracking.
@@ -365,15 +395,26 @@ func _begin_run(daily_run: bool) -> void:
 	_session_start_time = Time.get_ticks_msec() / 1000.0
 	# Point 109: reset ad-break state.
 	_ad_countdown = 0.0
-	_ad_skippable = False
-	_ad_break_pending = False
+	_ad_skippable = false
+	_ad_break_pending = false
 	# Point 114: a new run starts the streak at zero.
 	_room_streak = 0
 	# Point 115: power flick carries until used, not across runs.
 	power_flick = 0
+	# Point 121: per-run 60s funnel flag — counted once per run.
+	_funnel_60s_done = false
+	# Point 123/128: per-room star inputs reset each room.
+	_room_coin_total = 0
+	_coins_collected_room = 0
+	# Point 128: undo snapshot resets each room.
+	_undo_available = false
+	_undo_used_this_room = false
+	ui.set_undo_available(false)
 
-func _new_run(daily_run: bool) -> void:
-	_begin_run(daily_run)
+func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
+	# Point 122: a fresh run never resumes a quit run.
+	_clear_continue()
+	_begin_run(daily_run, weekly_run)
 	# Point 102: fresh session goal ladder for this run.
 	_session_time = 0.0
 	_session_rooms = 0
@@ -392,6 +433,8 @@ func _start_run_at(room: int) -> void:
 		return
 	endless_mode = false
 	endless_level = 0
+	# Point 122: a map replay is a fresh run — no continue snapshot.
+	_clear_continue()
 	_begin_run(false)
 	_load_room(clamp(room, 1, ROOMS_TOTAL))
 	ui.show_gameplay()
@@ -408,6 +451,12 @@ func _start_daily_run() -> void:
 		return
 	_new_run(true)
 
+# Point 124: weekly challenge run — one seeded room from the week key.
+func _start_weekly_run() -> void:
+	if state == GameState.PLAYING:
+		return
+	_new_run(false, true)
+
 func _start_endless_run() -> void:
 	if state == GameState.PLAYING:
 		return
@@ -423,6 +472,12 @@ func _load_room(index: int) -> void:
 	var seed_value: int = daily_key.hash() if daily else run_seed
 	var room: Dictionary = NVRoomGen.generate(seed_value, index)
 	_room_slingshot = room.slingshot
+	# Point 123: count coins available in this room (all-coins mastery star).
+	_room_coin_total = 0
+	_coins_collected_room = 0
+	for _p in room.pickups:
+		if _p.has("kind") and (_p.kind == "coin" or _p.kind == "gem"):
+			_room_coin_total += int(_p.value)
 
 	hazard_layer.load_room(room)
 	hazard_layer.reset_near_miss()
@@ -449,6 +504,12 @@ func _load_room(index: int) -> void:
 	flicks_bonus_next = 0
 	flicks_max = flicks_left
 	pit_saves_left = save.get_upgrade_level("helmet") + int(stacks.get("safety_helmet", 0))
+	# Point 129: room timer for the pace split at exit.
+	_room_timer = 0.0
+	# Point 128: undo snapshot resets each room.
+	_undo_available = false
+	_undo_used_this_room = false
+	ui.set_undo_available(false)
 	# Point 89: per-room death counter and slow-mo offer reset each room.
 	deaths_in_room = 0
 	slow_mo_offered = false
@@ -519,6 +580,10 @@ func _try_launch() -> void:
 	if dist < PHYSICS.min_pull:
 		_update_hud()
 		return                          # cancelled, no flick spent
+	# Point 121: funnel — first flick of the run.
+	if flicks_used_room == 0:
+		save.funnel_first_flick += 1
+		save.save_data()
 	# Point 82: dismiss the teach-by-playing ghost hand on the first launch.
 	if current_room == 1 and not save.tutorial_seen:
 		save.tutorial_seen = true
@@ -559,6 +624,13 @@ func _try_launch() -> void:
 		velocity = velocity * 1.5
 		velocity = velocity.clamped(PHYSICS.max_launch * 1.5)
 		fx_layer.ring(pull_anchor, 52.0, NVConfig.COLORS.gold, 0.3, 5.0)
+
+	# Point 128: snapshot pre-flick state — one undo per room.
+	_undo_snap_pos = ragdoll.get_center()
+	_undo_snap_vel = ragdoll.get_velocity()
+	_undo_snap_flicks = flicks_left
+	_undo_available = true
+	ui.set_undo_available(true)
 
 	ragdoll.launch(velocity)
 	is_launched = true
@@ -622,6 +694,12 @@ func _physics_process(delta: float) -> void:
 				audio.wind_rush(false, 0.0)
 
 		run_time += delta
+		_room_timer += delta
+		# Point 121: funnel — reached 60 seconds in this run (once per run).
+		if not _funnel_60s_done and run_time >= 60.0:
+			_funnel_60s_done = true
+			save.funnel_reached_60s += 1
+			save.save_data()
 		_update_hud()
 
 func _on_settled() -> void:
@@ -740,7 +818,10 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 16, 140.0, 0.9)
 		fx_layer.smoke_puff(pos, 28.0, NVConfig.COLORS.slate, 1.0)
 	fx_layer.damage_number(pos, points, color, crit=(is_head or points >= 120), label="BONK +%d" % [points])
-	if not save.reduce_flash:
+	# Point 127: haptics on hard bounces.
+	if save.haptics and speed >= 200.0:
+		portal.vibrate(60)
+	if not save.reduce_motion and not save.reduce_flash:
 		fx_layer.screen_flash(NVConfig.COLORS.white, 0.1, 0.08)
 	# Hitstop: freeze sim 30-60ms on big impacts only.
 	if speed >= 200.0:
@@ -750,10 +831,13 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 
 	if style_chain >= 4:
 		_unlock("style_4")
-		fx_layer.confetti_burst(pos, 10, 220.0, 0.8, NVConfig.COLORS.gold)
+		# Point 126: reduced motion cuts confetti everywhere FX fire.
+		if not save.reduce_motion:
+			fx_layer.confetti_burst(pos, 10, 220.0, 0.8, NVConfig.COLORS.gold)
 	if style_chain >= 8:
 		_unlock("style_8")
-		fx_layer.confetti_burst(pos, 18, 280.0, 1.0, NVConfig.COLORS.gold)
+		if not save.reduce_motion:
+			fx_layer.confetti_burst(pos, 18, 280.0, 1.0, NVConfig.COLORS.gold)
 	if style_chain >= 4:
 		# Point 78: combo counter flame/glow tiers at streak milestones.
 		if style_chain == 4:
@@ -761,7 +845,7 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 			ui.show_banner("COMBO x4", NVConfig.COLORS.gold, "style up", 1.6)
 		elif style_chain == 8:
 			fx_layer.ring(pos, 44.0, NVConfig.COLORS.violet, 0.5, 4.0)
-			if not save.reduce_flash:   # point 81: dims strobes
+			if not save.reduce_motion and not save.reduce_flash:
 				fx_layer.screen_flash(NVConfig.COLORS.violet, 0.15, 0.15)
 			ui.show_banner("COMBO x8", NVConfig.COLORS.violet, "critical", 2.0)
 	if flick_impacts >= 6:
@@ -839,6 +923,9 @@ func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 			ui.push_toast("POWER FLICK", "Next launch is a super-bounce", NVConfig.COLORS.gold, "trophy")
 			_update_hud()
 			return
+		# Point 123: coins collected in this room (all-coins mastery star).
+		if kind == "coin" or kind == "gem":
+			_coins_collected_room += int(value)
 		# Point 104: refill combo meter on coin collect.
 		_combo_meter = clampf(_combo_meter + 5.0, 0.0, 100.0)
 	if kind == "gem":
@@ -877,8 +964,8 @@ func _on_exit_reached() -> void:
 			_session_coins += 25
 			ui.push_toast("GHOST BEATEN", "+25 coins", NVConfig.COLORS.violet, "trophy")
 	# Point 80: goal banner confetti burst pooled, web-safe.
-	# Point 81: reduce-flash dims confetti/strobes.
-	if not save.reduce_flash:
+	# Point 81/126: reduce-flash and reduced-motion dim confetti/strobes.
+	if not save.reduce_motion and not save.reduce_flash:
 		fx_layer.confetti_burst(ragdoll.get_center(), 24, 300.0, 1.0, NVConfig.COLORS.gold)
 		fx_layer.confetti_burst(ragdoll.get_center(), 24, 340.0, 1.0, NVConfig.COLORS.cyan)
 	if settled:
@@ -926,14 +1013,50 @@ func _clear_room() -> void:
 	if score > int(save.room_best_scores.get(_rb_key, 0)):
 		save.room_best_scores[_rb_key] = score
 		_dirty = true
+	# Point 123: mastery stars — clear / under par flicks / all coins.
+	# Using undo caps the room at 2 stars (the 3rd star costs the undo).
+	if current_room <= ROOMS_TOTAL:
+		var _stars: int = 1
+		if flicks_used_room <= 2:
+			_stars += 1
+		if _room_coin_total > 0 and _coins_collected_room == _room_coin_total:
+			_stars += 1
+		if _undo_used_this_room:
+			_stars = min(_stars, 2)
+		var _old_stars: int = int(save.room_stars.get(str(current_room), 0))
+		if _stars > _old_stars:
+			save.room_stars[str(current_room)] = _stars
+			save.total_stars += _stars - _old_stars
+			_dirty = true
+			_check_star_unlocks()
+	# Point 121: funnel — cleared room 1.
+	if current_room == 1:
+		save.funnel_room1_clear += 1
+		_dirty = true
+	# Point 129: pace split — this room vs its best clear time.
+	var _clear_time: float = _room_timer
+	var _pace_best: float = float(save.room_best_times.get(str(current_room), 9999.0))
+	_pace_split_text = ""
+	_pace_split_color = NVConfig.COLORS.gold
+	if _clear_time < _pace_best:
+		save.room_best_times[str(current_room)] = _clear_time
+		_dirty = true
+		_pace_split_text = "NEW BEST PACE %0.1fs" % [_clear_time]
+	elif _pace_best < 9999.0:
+		var _pace_off: float = _clear_time - _pace_best
+		if _pace_off > 0.0:
+			_pace_split_text = "+%0.1fs vs best" % [_pace_off]
+			_pace_split_color = NVConfig.COLORS.red
+		else:
+			_pace_split_text = "MATCHED BEST %0.1fs" % [_pace_best]
 	if _dirty:
 		save.save_data()
 	_check_goals()
 	# Point 109: ad-break countdown between runs — never mid-combo, never first 60s.
 	if _session_time >= 60.0 and style_chain == 0 and not _ad_break_pending:
-		_ad_break_pending = True
+		_ad_break_pending = true
 		_ad_countdown = 3.0
-		_ad_skippable = False
+		_ad_skippable = false
 	# Point 106: save ghost of best run for this room.
 	_var_room_now: float = Time.get_ticks_msec() / 1000.0 - _room_start_time
 	_var_ghost_best: float = float(_room_ghost_best.get(current_room, 9999.0))
@@ -952,7 +1075,12 @@ func _clear_room() -> void:
 		_unlock("one_flick")
 	if current_room >= 6 and not pit_save_used_ever:
 		_unlock("no_helmet")
-	fx_layer.confetti_burst(Vector2(640.0, 360.0), 20, 300.0, 1.0, NVConfig.COLORS.gold)
+	# Point 126: reduced motion cuts confetti everywhere FX fire.
+	if not save.reduce_motion:
+		fx_layer.confetti_burst(Vector2(640.0, 360.0), 20, 300.0, 1.0, NVConfig.COLORS.gold)
+	# Point 127: haptics on clear.
+	if save.haptics:
+		portal.vibrate(40)
 
 	# Point 101: one-more-room hook — tease the next room on the draft screen.
 	var _next_name: String = ""
@@ -978,7 +1106,7 @@ func _clear_room() -> void:
 		# Endless mode continues: draft for next room instead of ending the run.
 		_draft_choices = _pick_draft_cards()
 		_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
-		ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll(), _next_name, _teaser_kind, _room_ghost_best.get(current_room, 0.0), _ad_countdown, _ad_skippable)
+		ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll(), _next_name, _teaser_kind, _room_ghost_best.get(current_room, 0.0), _ad_countdown, _ad_skippable, _pace_split_text, _pace_split_color)
 		return
 
 	_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
@@ -1158,9 +1286,9 @@ func _try_advance_room() -> void:
 	# Point 109: ad-break countdown before next room.
 	if _ad_break_pending and not _ad_skippable:
 		return
-	_ad_break_pending = False
+	_ad_break_pending = false
 	_ad_countdown = 0.0
-	_ad_skippable = False
+	_ad_skippable = false
 	if current_room >= ROOMS_TOTAL and not endless_mode:
 		_end_run(victory: true)
 	else:
@@ -1185,6 +1313,14 @@ func _end_run(victory: bool) -> void:
 	hazard_layer.set_paused(true)
 	audio.set_music_playing(false)
 	portal.gameplay_stop()
+	# Point 122: run ended — clear the continue offer.
+	_clear_continue()
+	# Point 124: weekly challenge — local best for this week key.
+	if weekly:
+		var _wk_best: int = int(save.weekly_best.get(weekly_key, 0))
+		if score > _wk_best:
+			save.weekly_best[weekly_key] = score
+			save.save_data()
 
 	var is_new_best: bool = save.record_run(score, rooms_cleared_run, impacts_total, coins_run, daily if daily else "", victory)
 
@@ -1248,7 +1384,7 @@ func _end_run(victory: bool) -> void:
 		_var_bonus: int = int(_combo_meter / 10.0)
 		coins_run += _var_bonus
 		save.add_coins(_var_bonus)
-		_combo_bonus_paid = True
+		_combo_bonus_paid = true
 		ui.push_toast("COMBO BONUS", "+%d coins" % [_var_bonus], NVConfig.COLORS.gold, "trophy")
 	_update_hud()
 
@@ -1278,6 +1414,9 @@ func _wipeout(reason: String) -> void:
 	if deaths_in_room >= 3 and not slow_mo_offered:
 		slow_mo_offered = true
 		ui.show_banner("SLOW-MO AIM ASSIST — OPTIONAL", NVConfig.COLORS.gold, "Press S to toggle slow motion", 6.0)
+	# Point 127: haptics on death.
+	if save.haptics:
+		portal.vibrate(100)
 	_end_run(victory: false)
 
 # --- Pause / title / shop ---
@@ -1300,11 +1439,15 @@ func _resume_game() -> void:
 
 func _goto_title() -> void:
 	get_tree().paused = false
+	var _was_mid_run: bool = state != GameState.TITLE
 	state = GameState.TITLE
 	audio.set_music_playing(false)
 	portal.gameplay_stop()
 	ui.hide_draft()
 	ui.hide_pause()
+	# Point 122: snapshot a quit run so the Continue card can resume it.
+	if _was_mid_run:
+		_save_continue()
 	ui.show_title(_title_data())
 
 func _open_shop() -> void:
@@ -1395,6 +1538,8 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 		KEY_S:
 			if state == GameState.PLAYING:
 				_toggle_slow_mo()
+		KEY_U:
+			_undo_flick()
 		# Enter / Space on title and game over are handled by ui_layer.
 
 func _toggle_mute() -> void:
@@ -1429,6 +1574,9 @@ func _pause_data() -> Dictionary:
 		"ghost": save.ghost_enabled,
 		"reduce_shake": save.reduce_shake,
 		"reduce_flash": save.reduce_flash,
+		"reduce_motion": save.reduce_motion,
+		"high_contrast": save.high_contrast,
+		"haptics": save.haptics,
 		"larger_aim_dots": save.larger_aim_dots,
 	"film_grain": save.film_grain,
 	"slow_mo": slow_mo_active,
@@ -1455,6 +1603,48 @@ func _toggle_film_grain() -> void:
 	save.film_grain = not save.film_grain
 	save.save_data()
 	_refresh_pause()
+
+# Point 126: reduced motion cuts shake / flash / confetti everywhere FX fire.
+func _toggle_motion() -> void:
+	save.reduce_motion = not save.reduce_motion
+	save.save_data()
+	_refresh_pause()
+
+# Point 125: colourblind-safe hazards — shape/icon cues, not colour only.
+func _toggle_high_contrast() -> void:
+	save.high_contrast = not save.high_contrast
+	save.save_data()
+	if hazard_layer != null:
+		hazard_layer.set_high_contrast(save.high_contrast)
+	_refresh_pause()
+
+# Point 127: mobile haptics via the guarded navigator.vibrate bridge.
+func _toggle_haptics() -> void:
+	save.haptics = not save.haptics
+	save.save_data()
+	_refresh_pause()
+
+# Point 128: undo last flick — restores pre-flick pos/velocity once per room,
+# costs the 3rd mastery star (undo rooms cap at 2 stars).
+func _undo_flick() -> void:
+	if not _undo_available or _undo_used_this_room or state != GameState.PLAYING:
+		return
+	if not save.reduce_motion:
+		fx_layer.ring(_undo_snap_pos, 26.0, NVConfig.COLORS.cyan, 0.3, 3.0)
+	ragdoll.place(_undo_snap_pos)
+	# Restore the pre-flick velocity so the doll continues from the snapshot.
+	ragdoll.torso.linear_velocity = _undo_snap_vel
+	ragdoll.torso.freeze = false
+	is_launched = true
+	settled = false
+	settle_timer = 0.0
+	flight_timer = 0.0
+	flick_impacts = 0
+	flicks_left = _undo_snap_flicks
+	_undo_used_this_room = true
+	_undo_available = false
+	ui.set_undo_available(false)
+	_update_hud()
 
 
 func _toggle_slow_mo() -> void:
@@ -1505,6 +1695,9 @@ func _show_map() -> void:
 		"best_room": save.best_room,
 		"endless_unlocked": save.endless_unlocked,
 		"room_tags": _room_tags(),
+		# Point 123: mastery stars (1-3 per room), total unlocks scarf colours.
+		"room_stars": save.room_stars,
+		"total_stars": save.total_stars,
 	})
 
 # Point 105: room variety tag per progress-map dot (Bounce / Precision / Speed / Chaos).
@@ -1583,6 +1776,8 @@ func _unlock(id: String) -> void:
 		ui.push_toast(title, desc, NVConfig.COLORS.gold, "trophy")
 
 func _add_shake(amt: float) -> void:
+	if save.reduce_motion:
+		return
 	if save.reduce_shake:
 		amt = clampf(amt * 0.35, 0.0, 4.0)
 	shake = maxf(shake, amt)
@@ -1604,6 +1799,18 @@ func _title_data() -> Dictionary:
 		"comeback_coins": _comeback_award(),
 		"daily_top5": save.daily_top5,
 		"daily_top5_date": save.daily_top5_date,
+		# Point 122: continue card offer.
+		"continue_room": save.continue_room,
+		"continue_mode": save.continue_mode,
+		# Point 124: weekly challenge card.
+		"weekly_best": int(save.weekly_best.get(weekly_key, 0)),
+		"weekly_days_left": NVConfig.weekly_days_left(),
+		# Point 121: funnel counters (shown in the hidden debug readout).
+		"funnel_start": save.funnel_start,
+		"funnel_first_flick": save.funnel_first_flick,
+		"funnel_room1_clear": save.funnel_room1_clear,
+		"funnel_reached_60s": save.funnel_reached_60s,
+		"funnel_sessions": save.funnel_sessions,
 	}
 
 # Point 120: comeback reward — returning the next day grants a small coin
@@ -1622,6 +1829,81 @@ func _comeback_award() -> int:
 		save.save_data()
 		return award
 	return 0
+
+# Point 122: continue snapshot helpers — quit mid-run, one-tap resume on title.
+func _save_continue() -> void:
+	save.continue_mode = weekly and "weekly" or (daily and "daily" or (endless_mode and "endless" or "rooms"))
+	save.continue_room = current_room
+	save.continue_endless_level = endless_level
+	save.continue_seed = run_seed
+	save.continue_daily_key = daily_key
+	save.continue_weekly_key = weekly_key
+	save.continue_score = score
+	save.continue_coins = coins_run
+	save.continue_rooms = rooms_cleared_run
+	save.continue_stacks = stacks.duplicate()
+	save.save_data()
+
+func _clear_continue() -> void:
+	save.continue_mode = ""
+	save.continue_room = 0
+	save.continue_endless_level = 0
+	save.continue_seed = 0
+	save.continue_daily_key = ""
+	save.continue_weekly_key = ""
+	save.continue_score = 0
+	save.continue_coins = 0
+	save.continue_rooms = 0
+	save.continue_stacks = {}
+	save.save_data()
+
+func _resume_continue() -> void:
+	# Point 122: one-tap resume of a quit run — room, mode, score, stacks.
+	if save.continue_room <= 0:
+		return
+	var _mode: String = save.continue_mode
+	var _daily_run: bool = _mode == "daily"
+	var _weekly_run: bool = _mode == "weekly"
+	daily_key = save.continue_daily_key
+	weekly_key = save.continue_weekly_key
+	_begin_run(_daily_run, _weekly_run)
+	run_seed = save.continue_seed
+	score = save.continue_score
+	coins_run = save.continue_coins
+	rooms_cleared_run = save.continue_rooms
+	endless_mode = _mode == "endless"
+	endless_level = save.continue_endless_level
+	stacks = save.continue_stacks.duplicate()
+	_recompute_modifiers()
+	ragdoll.set_physics(_physics_cfg())
+	_load_room(save.continue_room)
+	state = GameState.PLAYING
+	_run_start_time = Time.get_ticks_msec() / 1000.0
+	_first_10s_hook_done = false
+	_distance_run = 0.0
+	_run_path = []
+	_combo_meter = 0.0
+	_combo_bonus_paid = false
+	_room_start_time = Time.get_ticks_msec() / 1000.0
+	_gen_goals()
+	_room_timer = 0.0
+	save.funnel_start += 1        # point 121: resumed run counts as started
+	save.save_data()
+	portal.gameplay_start()
+	ui.show_gameplay()
+	audio.set_music_playing(true)
+
+# Point 123: total stars unlock scarf colours — reuse the existing unlocks system.
+func _check_star_unlocks() -> void:
+	var _tiers: Array = [[3, "blaze"], [6, "frost"], [9, "bolt"], [12, "noodle"]]
+	for _t in _tiers:
+		var _thr: int = int(_t[0])
+		var _id: String = String(_t[1])
+		if save.total_stars >= _thr and not save.skins.has(_id):
+			save.unlock_skin_reward(_id)
+			var _skin: Dictionary = NVConfig.get_skin(_id)
+			var _name: String = _skin.has("name") and String(_skin["name"]) or _id
+			ui.push_toast("SCARF COLOUR UNLOCKED", _name, NVConfig.COLORS.gold, "trophy")
 
 func _update_hud() -> void:
 	# Point 118: refill one cached dictionary instead of allocating a new one every frame.
@@ -1652,6 +1934,11 @@ func _update_hud() -> void:
 	_hud_cache["slow_mo_offered"] = slow_mo_offered
 	_hud_cache["slow_mo_active"] = slow_mo_active
 	_hud_cache["combo_meter"] = _combo_meter
+	_hud_cache["room_timer"] = _room_timer
+	var _pace_key: String = str(current_room)
+	var _pace_best: float = float(save.room_best_times.get(_pace_key, 9999.0))
+	_hud_cache["pace_best"] = _pace_best
+	_hud_cache["pace_ahead"] = not endless_mode and _pace_best < 9999.0 and _room_timer < _pace_best
 	ui.set_hud(_hud_cache)
 
 # --- Presentation step ---
@@ -1711,7 +1998,7 @@ func _process(delta: float) -> void:
 	if _ad_break_pending:
 		_ad_countdown = maxf(_ad_countdown - delta, 0.0)
 		if _ad_countdown <= 0.0 and not _ad_skippable:
-			_ad_skippable = True
+			_ad_skippable = true
 			ui.push_toast("AD BREAK", "Skip available", NVConfig.COLORS.dim, "trophy")
 
 	# Trailing FX while the doll flies.

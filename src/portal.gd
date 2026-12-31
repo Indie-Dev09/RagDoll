@@ -72,6 +72,13 @@ func show_rewarded_ad() -> bool:
 	var ok: Variant = _eval("(window.NVJS && window.NVJS.showRewardedAd) ? window.NVJS.showRewardedAd() : 0")
 	return ok != null and int(ok) != 0
 
+# Point 127: mobile haptics — guarded navigator.vibrate bridge; no-op off-web
+# and when the bridge is absent. Desktop never vibrates.
+func vibrate(millis: int) -> void:
+	if not _web:
+		return
+	_eval("(window.navigator && window.navigator.vibrate) ? (window.navigator.vibrate(%d), 1) : 0" % [millis])
+
 func is_ad_busy() -> bool:
 	return _ad_busy
 

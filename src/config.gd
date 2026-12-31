@@ -260,6 +260,21 @@ static func daily_seed_string() -> String:
 static func today_string() -> String:
 	return daily_seed_string()
 
+# Point 124: weekly challenge — Monday-based week key and days until next reset.
+static func weekly_seed_string() -> String:
+	var unix: int = int(Time.get_unix_time_from_system())
+	var d: Dictionary = Time.get_datetime_dict_from_system()
+	var weekday: int = int(d.get("weekday", 1))  # 1 = Monday ... 7 = Sunday
+	var monday_unix: int = unix - (weekday - 1) * 86400
+	var monday: Dictionary = Time.get_datetime_dict_from_unix(monday_unix)
+	return "%04d-%02d-%02d" % [monday.year, monday.month, monday.day]
+
+static func weekly_days_left() -> int:
+	var d: Dictionary = Time.get_datetime_dict_from_system()
+	var weekday: int = int(d.get("weekday", 1))
+	var left: int = 7 - (weekday - 1)
+	return left if left > 0 else 7
+
 static func get_card(id: String) -> Dictionary:
 	return CARDS[id] if CARDS.has(id) else {}
 

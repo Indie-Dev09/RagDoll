@@ -70,6 +70,14 @@ var _ball_pool: Array = []       # { node, active, cannon_id, velocity }
 var t_sec: float = 0.0
 var _paused: bool = false
 var _time_scale: float = 1.0
+# Point 125: colourblind-safe hazards — shape/icon cues, not colour only.
+# When set, hazards draw an extra high-contrast badge so each kind is
+# distinguishable by shape, not just by colour.
+var _high_contrast: bool = false
+
+func set_high_contrast(enabled: bool) -> void:
+	_high_contrast = bool(enabled)
+	queue_redraw()
 
 # Per-flick near-miss dedup (cleared by reset_near_miss()), consumed pickups,
 # and the exit guard (fires at most once per room).
@@ -805,6 +813,18 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 
 		_:
 			draw_rect(Rect2(pos - size * 0.5, size), color)
+	# Point 125: high-contrast badge — shape cue so each hazard kind is
+	# distinguishable without relying on colour alone.
+	if _high_contrast:
+		var badge: Rect2 = Rect2(pos - Vector2(6.0, 6.0), Vector2(12.0, 12.0))
+		draw_rect(badge, Color(1.0, 1.0, 1.0, 0.95), true, 3.0)
+		draw_rect(badge, Color(0.0, 0.0, 0.0, 0.8), false, 2.0)
+		var hc: Color = _hazard_color(kind)
+		match kind:
+			"saw": draw_line(badge.position, badge.position + Vector2(12.0, 12.0), hc, 2.0)
+			"spikes": draw_triangle(badge.position + Vector2(6.0, 1.0), badge.position + Vector2(1.0, 11.0), badge.position + Vector2(11.0, 11.0), hc)
+			"laser": draw_line(badge.position + Vector2(2.0, 6.0), badge.position + Vector2(10.0, 6.0), hc, 2.0)
+			_: draw_rect(badge.grow(-2.0), hc, false, 1.0)
 
 
 func _draw_spikes(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:
