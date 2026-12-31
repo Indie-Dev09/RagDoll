@@ -1583,6 +1583,9 @@ func _end_run(victory: bool) -> void:
 		"double_coins_ok": not victory and not save.double_coins_this_run,
 		# Point 163: revive offer cost shown on the game-over screen.
 		"revive_cost": REVIVE_COST,
+		# Point 177: score breakdown — style chain + total impacts this run.
+		"style_mult": style_mult,
+		"impacts": impacts_total,
 	}
 	# Point 88: best-run celebration — banner + confetti (drawn by ui_layer).
 	if is_new_best:

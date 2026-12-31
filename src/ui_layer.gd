@@ -1255,6 +1255,11 @@ func _draw_gameover(sz: Vector2) -> void:
 	draw_text("SCORE  " + str(score), TEXT, 28.0, Vector2(cx - 250.0, stats_y))
 	draw_text("ROOMS  " + str(rooms), TEXT, 28.0, Vector2(cx - 40.0, stats_y))
 	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
+	# Point 177: score breakdown — style mult + total impacts this run.
+	var _style_mult: float = float(_last_over_data.has("style_mult") and _last_over_data["style_mult"] or 1.0)
+	var _impacts: int = int(_last_over_data.has("impacts") and _last_over_data["impacts"] or 0)
+	draw_text("STYLE  x%0.1f" % [_style_mult], CYAN, 20.0, Vector2(cx - 250.0, stats_y + 60.0))
+	draw_text("IMPACTS  %d" % [_impacts], TEXT, 20.0, Vector2(cx - 40.0, stats_y + 60.0))
 	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
 	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
 	draw_text("BEST  " + str(best_score), VIOLET, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
