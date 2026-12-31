@@ -25,6 +25,7 @@ signal ghost_pressed()
 signal shake_pressed()
 signal flash_pressed()
 signal dots_pressed()
+signal exit_survey(response: String)
 signal grain_pressed()
 signal map_pressed()
 signal map_replay(room: int)
@@ -128,6 +129,8 @@ func show_title(data: Dictionary = {}) -> void:
 	_title_version = String(data.has("version") and data["version"] or "")
 	_title_daily_streak = int(data.has("daily_streak") and data["daily_streak"] or 0)
 	_title_session_goal = data.has("session_goal") and String(data["session_goal"]) or ""
+	_title_daily_top5 = data.has("daily_top5") and data.daily_top5 or []
+	_title_daily_top5_date = data.has("daily_top5_date") and String(data["daily_top5_date"]) or ""
 	_muted = data.has("muted") and data.muted
 	# Three big mode cards (point 83): Rooms / Endless / Daily Seed.
 	var card_w: float = 300.0
@@ -167,14 +170,27 @@ func set_hud(hud: Dictionary) -> void:
 					break
 
 var _hud: Dictionary = {}
+var _last_over_data: Dictionary = {}
+# Point 105: room variety tags for the progress map dots.
+var _map_tags: Array = []
+# Point 106: ghost best time for the current room (shown on the draft screen).
+var _draft_ghost_best: float = 0.0
+# Point 109: ad-break countdown state shown on the draft screen.
+var _draft_ad_countdown: float = 0.0
+var _draft_ad_skippable: bool = false
+# Point 110: exit survey shown on the game-over screen.
+var _survey_pending: bool = false
 
-func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool, next_name: String = "", teaser_kind: String = "") -> void:
+func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool, next_name: String = "", teaser_kind: String = "", ghost_best: float = 0.0, ad_countdown: float = 0.0, ad_skippable: bool = false) -> void:
 	screen_name = "draft"
 	_payout_text = payout_text
 	clear_btns()
 	_draft_choices = choices.duplicate()
 	_next_name = next_name
 	_teaser_kind = teaser_kind
+	_draft_ghost_best = ghost_best
+	_draft_ad_countdown = ad_countdown
+	_draft_ad_skippable = ad_skippable
 	var cx: float = CENTER_X
 	var card_w: float = 280.0
 	var card_h: float = 400.0
@@ -194,7 +210,11 @@ func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool
 	if can_reroll:
 		add_btn(cx - 120.0, 620.0, 240.0, 56.0, "REROLL", reroll_pressed)
 	# Point 101: NEXT button — one tap starts the next room.
-	add_btn(cx + 20.0, 620.0, 220.0, 60.0, "NEXT ROOM", next_pressed)
+	# Point 109: ad-break countdown — label shows the wait until skippable.
+	var next_label: String = "NEXT ROOM"
+	if _draft_ad_countdown > 0.0:
+		next_label = "NEXT ROOM IN %d" % [int(ceilf(_draft_ad_countdown))]
+	add_btn(cx + 20.0, 620.0, 220.0, 60.0, next_label, next_pressed)
 
 func hide_draft() -> void:
 	screen_name = "gameplay"
@@ -208,6 +228,8 @@ func show_game_over(data: Dictionary) -> void:
 	var is_new_best: bool = data.has("is_new_best") and data.is_new_best
 	_over_new_best = is_new_best
 	var revive: bool = data.has("revive") and data.revive
+	# Point 110: exit survey — one tap on the game-over screen (non-revive path).
+	_survey_pending = not revive and not (data.has("exit_survey") and data.exit_survey != "")
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 60.0
 	var stats_y: float = cy + 20.0
@@ -217,7 +239,14 @@ func show_game_over(data: Dictionary) -> void:
 		add_btn(cx - 260.0, by, 200.0, 60.0, "PLAY AGAIN", retry_pressed)
 		add_btn(cx + 60.0, by, 200.0, 60.0, "REVIVE", revive_pressed)
 	else:
-		add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
+		if _survey_pending:
+			var sw: float = 140.0
+			var sx: float = cx - (sw * 1.5 + 8.0)
+			add_btn(sx, by, sw, 52.0, "😄 FUN", Callable(self, "_on_exit_survey").bind("fun"))
+			add_btn(sx + (sw + 16.0), by, sw, 52.0, "😐 OK", Callable(self, "_on_exit_survey").bind("ok"))
+			add_btn(sx + (sw + 16.0) * 2.0, by, sw, 52.0, "😞 CONFUSING", Callable(self, "_on_exit_survey").bind("confusing"))
+		else:
+			add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
 	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", shop_pressed)
 	add_btn(cx - 110.0, by + 140.0, 220.0, 52.0, "TITLE", title_pressed)
 
@@ -264,6 +293,7 @@ func show_map(data: Dictionary = {}) -> void:
 	clear_btns()
 	_map_best_room = int(data.has("best_room") and data["best_room"] or 0)
 	_map_endless = bool(data.has("endless_unlocked") and data["endless_unlocked"])
+	_map_tags = data.has("room_tags") and data.room_tags or []
 	var cx: float = CENTER_X
 	add_btn(cx - 60.0, 662.0, 120.0, 46.0, "BACK", title_pressed)
 	var dot: float = 26.0
@@ -444,7 +474,17 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 	elif kc == KEY_ESCAPE:
 		var s: String = screen_name
 		if s == "gameover":
-			emit_signal("title_pressed")
+			if _survey_pending:
+				if kc == KEY_1:
+					emit_signal("exit_survey", "fun")
+				elif kc == KEY_2:
+					emit_signal("exit_survey", "ok")
+				elif kc == KEY_3:
+					emit_signal("exit_survey", "confusing")
+			elif kc == KEY_ENTER or kc == KEY_RETURN:
+				emit_signal("retry_pressed")
+			elif kc == KEY_ESCAPE:
+				emit_signal("title_pressed")
 		elif s == "pause":
 			emit_signal("resume_pressed")
 		elif s == "shop":
@@ -469,6 +509,10 @@ func _on_shop_unlock_skin(skin_id: String) -> void:
 
 func _on_shop_equip_skin(skin_id: String) -> void:
 	emit_signal("shop_equip_skin", skin_id)
+
+func _on_exit_survey(response: String) -> void:
+	# Point 110: exit survey — emit so main.gd stores the response locally.
+	exit_survey.emit(response)
 
 # --- Timing ---
 
@@ -595,6 +639,21 @@ func _draw_title(sz: Vector2) -> void:
 	# Point 102: next session goal on the title screen.
 	if _title_session_goal != "":
 		draw_text(_title_session_goal, DIM, 17.0, Vector2(cx, 630.0), center=true)
+	# Point 107: daily top-5 and "beat yesterday" prompt.
+	if _title_daily_top5.size() > 0:
+		draw_text("DAILY TOP 5", DIM, 18.0, Vector2(SAFE_RIGHT, 300.0), right=true)
+		var i: int = 0
+		while i < _title_daily_top5.size() and i < 5:
+			var entry: Dictionary = _title_daily_top5[i]
+			var s: int = int(entry.has("score") and entry["score"] or 0)
+			draw_text("%d.  %d" % [i + 1, s], TEXT, 20.0, Vector2(SAFE_RIGHT, 322.0 + float(i) * 20.0), right=true)
+			i += 1
+	var yester_best: int = 0
+	if _title_daily_top5.size() > 0 and _title_daily_top5_date != "" and _title_daily_top5_date != _title_daily_key:
+		var first: Dictionary = _title_daily_top5[0]
+		yester_best = int(first.has("score") and first["score"] or 0)
+	if yester_best > 0:
+		draw_text("BEAT YESTERDAY: %d" % [yester_best], CYAN, 18.0, Vector2(cx, 678.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Top-left: room + flicks.
@@ -641,24 +700,30 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	draw_text_ink("SCORE  " + str(score), TEXT, 26.0, Vector2(rx, cy), right=true)
 	var style_color: Color = style_mult >= 4.0 and GOLD or CYAN
 	draw_text("STYLE  x%d" % [int(style_mult)], style_color, 26.0, Vector2(rx, cy + 32.0), right=true)
-	draw_text("COINS  " + str(coins), GOLD, 26.0, Vector2(rx, cy + 60.0), right=true)
-	draw_text("BEST  " + str(best_score), VIOLET, 20.0, Vector2(rx, cy + 90.0), right=true)
+	draw_text("COINS  " + str(coins), GOLD, 26.0, Vector2(rx, cy + 96.0), right=true)
+	draw_text("BEST  " + str(best_score), VIOLET, 20.0, Vector2(rx, cy + 122.0), right=true)
 	# Style chain bar under style chip.
 	var style_t: float = _hud.has("style_t") and float(_hud["style_t"]) or 0.0
 	var bar_w: float = 120.0
 	draw_rect(Rect2(rx - bar_w, cy + 56.0, bar_w, 5.0), DIM)
 	draw_rect(Rect2(rx - bar_w, cy + 56.0, bar_w * clampf(style_t, 0.0, 1.0), 5.0), style_color)
+	# Point 104: combo meter bar under the style chain bar.
+	var combo_meter: float = _hud.has("combo_meter") and float(_hud["combo_meter"]) or 0.0
+	var combo_color: Color = combo_meter >= 50.0 and GOLD or CYAN
+	draw_text("COMBO  %d%%" % [int(combo_meter)], combo_color, 20.0, Vector2(rx, cy + 66.0), right=true)
+	draw_rect(Rect2(rx - bar_w, cy + 80.0, bar_w, 5.0), DIM)
+	draw_rect(Rect2(rx - bar_w, cy + 80.0, bar_w * clampf(combo_meter / 100.0, 0.0, 1.0), 5.0), combo_color)
 	# Time (daily).
 	var time: float = _hud.has("time") and float(_hud["time"]) or 0.0
-	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 114.0), right=true)
+	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 144.0), right=true)
 	# Distance (endless mode; point 39).
 	var endless: bool = _hud.has("endless") and _hud["endless"]
 	if endless:
 		var dist_m: int = int(floor(float(_hud.has("distance") and _hud["distance"] or 0.0) / 100.0))
-		draw_text("DIST  %dm" % [dist_m], GOLD, 20.0, Vector2(rx, cy + 138.0), right=true)
+		draw_text("DIST  %dm" % [dist_m], GOLD, 20.0, Vector2(rx, cy + 168.0), right=true)
 		var best_dist: int = _hud.has("best_distance") and int(_hud["best_distance"]) or 0
 		if best_dist > 0:
-			draw_text("BEST  %dm" % [best_dist], VIOLET, 20.0, Vector2(rx, cy + 162.0), right=true)
+			draw_text("BEST  %dm" % [best_dist], VIOLET, 20.0, Vector2(rx, cy + 192.0), right=true)
 	# Hint pill (bottom center).
 	if _hint_timer > 0.0 and _hint_text != "":
 		_draw_hint_pill(_hint_text)
@@ -675,6 +740,17 @@ func _draw_draft(sz: Vector2) -> void:
 	if _teaser_kind != "":
 		draw_text("NEXT: %s" % [_next_name], CYAN, 20.0, Vector2(cx, 560.0), center=true)
 		_draw_teaser(Vector2(cx, 600.0), _teaser_kind)
+	# Point 106: ghost best time for this room.
+	if _draft_ghost_best > 0.0:
+		draw_text("GHOST BEST %s" % [fmt("%0.1fs", _draft_ghost_best)], CYAN, 18.0, Vector2(SAFE_RIGHT, 532.0), right=true)
+	# Point 109: ad-break countdown on the draft screen.
+	if _teaser_kind == "":
+		if _draft_ad_countdown > 0.0:
+			var secs: int = int(ceilf(_draft_ad_countdown))
+			var skip_hint: String = _draft_ad_skippable and "   •   SPACE TO SKIP" or ""
+			draw_text("NEXT ROOM IN %d%s" % [secs, skip_hint], CYAN, 20.0, Vector2(cx, 578.0), center=true)
+		elif _draft_ad_skippable:
+			draw_text("NEXT ROOM NOW   •   SPACE TO SKIP", CYAN, 20.0, Vector2(cx, 578.0), center=true)
 	# Card panels: frame-stable, drawn every frame from the cached choices.
 	var i: int = 0
 	while i < _draft_choices.size():
@@ -806,6 +882,12 @@ func _draw_gameover(sz: Vector2) -> void:
 		var nb_size: float = 34.0 * nb_pulse
 		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, stats_y + 120.0), center=true)
 		draw_text("BEST SCORE %d" % [best_score], GOLD, 22.0, Vector2(cx, stats_y + 150.0), center=true)
+	# Point 110: thanks after the exit survey is answered.
+	if _last_over_data.has("exit_survey") and _last_over_data.exit_survey != "":
+		draw_text("THANKS FOR THE FEEDBACK", GOLD, 18.0, Vector2(cx, 680.0), center=true)
+	# Point 110: exit survey prompt.
+	if _survey_pending and not is_new_best:
+		draw_text("HOW WAS THE ROOM?", DIM, 20.0, Vector2(cx, 452.0), center=true)
 
 func _draw_pause(sz: Vector2) -> void:
 	var cx: float = CENTER_X
@@ -846,8 +928,16 @@ func _draw_map(sz: Vector2) -> void:
 		draw_circle(Vector2(x, y), dot, c)
 		draw_text("ROOM %d" % [i], TEXT, 18.0, Vector2(x, y + 42.0), center=true)
 		draw_text(cleared and "CLEARED" or (current and "NEXT" or "LOCKED"), c, 16.0, Vector2(x, y + 62.0), center=true)
+		# Point 105: room variety tag (Bounce / Precision / Speed / Chaos).
+		var tidx: int = i - 1
+		if tidx >= 0 and tidx < _map_tags.size():
+			var tag: Dictionary = _map_tags[tidx]
+			var tname: String = tag.has("name") and String(tag["name"]) or ""
+			if tname != "":
+				var tcolor: Color = (cleared or current) and NVConfig.hex(String(tag.has("color") and tag["color"] or "#8A93B8")) or DIM
+				draw_text(tname, tcolor, 14.0, Vector2(x, y + 84.0), center=true)
 		if cleared:
-			draw_text("CLICK TO REPLAY", DIM, 14.0, Vector2(x, y + 80.0), center=true)
+			draw_text("CLICK TO REPLAY", DIM, 14.0, Vector2(x, y + 104.0), center=true)
 	draw_text("CLEARED ROOMS CAN BE REPLAYED FROM THE MAP. KEEP FLICKING TO UNLOCK THE REST.", DIM, 15.0, Vector2(cx, 640.0), center=true)
 
 

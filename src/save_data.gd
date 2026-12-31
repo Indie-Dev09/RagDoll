@@ -49,6 +49,11 @@ var version: int = 2
 
 # Endless best distance (Batch 5, points 39/49).
 var best_distance: int = 0
+# Point 107: daily seed leaderboard-lite — local top-5 daily scores.
+var daily_top5: Array = []
+var daily_top5_date: String = ""
+# Point 110: exit survey response (fun / ok / confusing), stored locally.
+var exit_survey: String = ""
 
 func _init() -> void:
 	_reset_defaults()
@@ -80,6 +85,9 @@ func _reset_defaults() -> void:
 	ghost_enabled = false
 	film_grain = false   # point 71: animated film grain toggle (default off to save startup memory)
 	best_distance = 0
+	daily_top5 = []
+	daily_top5_date = ""
+	exit_survey = ""
 	version = SAVE_VERSION
 
 func load_data() -> void:
@@ -159,6 +167,14 @@ func _apply_dict(d: Dictionary) -> void:
 	ghost_enabled = bool(d.get("ghost_enabled", false))
 	film_grain = bool(d.get("film_grain", False))
 	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
+	var raw_top5: Variant = d.get("daily_top5", [])
+	if typeof(raw_top5) == TYPE_ARRAY:
+		daily_top5 = []
+		for entry in raw_top5:
+			if typeof(entry) == TYPE_DICTIONARY:
+				daily_top5.append({"score": int(entry.get("score", 0)), "date": String(entry.get("date", ""))})
+	daily_top5_date = String(d.get("daily_top5_date", ""))
+	exit_survey = String(d.get("exit_survey", ""))
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -206,6 +222,9 @@ func _to_json() -> String:
 		"ghost_enabled": ghost_enabled,
 		"film_grain": film_grain,
 		"best_distance": best_distance,
+		"daily_top5": daily_top5,
+		"daily_top5_date": daily_top5_date,
+		"exit_survey": exit_survey,
 		"version": version,
 	}
 	return JSON.stringify(d)
@@ -301,6 +320,19 @@ func unlock_achievement(id: String) -> bool:
 		save_data()
 	return true
 
+func record_daily_top5(score: int, today: String) -> void:
+	# Point 107: keep local top-5 daily scores for the current daily key.
+	if today != daily_top5_date:
+		daily_top5 = []
+		daily_top5_date = today
+	daily_top5.append({"score": score, "date": today})
+	daily_top5.sort_custom(function(a, b):
+		return int(a.score) > int(b.score)
+	)
+	while daily_top5.size() > 5:
+		daily_top5.pop_back()
+	save_data()
+
 func is_daily_done(daily_key: String) -> bool:
 	return daily_best.has(daily_key)
 
@@ -322,6 +354,11 @@ func update_daily_streak(today: String) -> int:
 	daily_last_date = today
 	save_data()
 	return daily_streak
+
+func set_exit_survey(response: String) -> void:
+	# Point 110: store exit survey response locally.
+	exit_survey = response
+	save_data()
 
 func _yesterday_string() -> String:
 	var unix: int = int(Time.get_unix_time_from_system()) - 86400

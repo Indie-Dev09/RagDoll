@@ -25,6 +25,17 @@ const BASE_FLICKS: Array[int] = [4, 4, 3, 3, 3, 3, 3, 3]
 
 # Slight background variation per room (0..2).
 const THEMES: Array[int] = [0, 0, 1, 1, 1, 2, 2, 2]
+# Point 105: room variety tags shown on the progress map.
+const ROOM_TAGS: Dictionary = {
+	"ramp": {"name": "BOUNCE", "color": "#35E8FF"},
+	"pinball": {"name": "PRECISION", "color": "#FFD24A"},
+	"shaft": {"name": "SPEED", "color": "#9B5CFF"},
+	"grinder": {"name": "CHAOS", "color": "#FF3B5C"},
+	"zigzag": {"name": "PRECISION", "color": "#FFD24A"},
+	"cavern": {"name": "BOUNCE", "color": "#35E8FF"},
+	"crossfire": {"name": "CHAOS", "color": "#FF3B5C"},
+	"gauntlet": {"name": "SPEED", "color": "#9B5CFF"},
+}
 
 # Per-room hazard caps (CONTRACT.md).
 const CAP_SAWS: int = 4
@@ -346,6 +357,7 @@ static func generate(seed_value: int, room_index: int) -> Dictionary:
 		"hazards": hazards,
 		"pickups": pickups,
 		"flicks": base_flicks,
+	"tag": ROOM_TAGS.get(archetype, {"name": "UNKNOWN", "color": "#8A93B8"}),
 	}
 
 # --- Endless mode difficulty scaling (rooms 9+) ---
