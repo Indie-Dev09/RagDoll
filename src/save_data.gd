@@ -5,6 +5,7 @@ class_name NVSaveData
 
 const SAVE_PATH: String = "user://ragdoll_ricochet_save.json"
 const TMP_PATH: String = "user://ragdoll_ricochet_save.json.tmp"
+const SAVE_VERSION: int = 2
 
 # Wallet / stats
 var best_score: int = 0
@@ -43,6 +44,9 @@ var larger_aim_dots: bool = false
 var ghost_enabled: bool = false
 var film_grain: bool = false   # point 71: animated film grain toggle (default off to save startup memory)
 
+# Save format version — used to merge defaults over older saves without wiping progress (point 98).
+var version: int = 2
+
 # Endless best distance (Batch 5, points 39/49).
 var best_distance: int = 0
 
@@ -76,6 +80,7 @@ func _reset_defaults() -> void:
 	ghost_enabled = false
 	film_grain = false   # point 71: animated film grain toggle (default off to save startup memory)
 	best_distance = 0
+	version = SAVE_VERSION
 
 func load_data() -> void:
 	var f: FileAccess = FileAccess.open(SAVE_PATH, FileAccess.READ)
@@ -86,12 +91,20 @@ func load_data() -> void:
 	f.close()
 	var result: Variant = JSON.parse_string(text)
 	if result == null or typeof(result) != TYPE_DICTIONARY:
-		printerr("NVSaveData: corrupt save, resetting to defaults")
-		_reset_defaults()
+			_reset_defaults()
 		return
 	_apply_dict(result)
 
 func _apply_dict(d: Dictionary) -> void:
+	# Point 98: version-aware merge. Read the saved version (0 if never saved / new format).
+	# Every field below uses .get(key, default) so missing keys are filled with defaults
+	# while existing values are preserved — updates never wipe progress.
+	var loaded_version: int = int(d.get("version", 0))
+	if loaded_version > 0 and loaded_version < SAVE_VERSION:
+		# Older save format: keep all existing values, new fields get defaults below.
+		pass
+	version = SAVE_VERSION  # data is now in current format after defaults are applied
+
 	best_score = int(d.get("best_score", 0))
 	coins = int(d.get("coins", 0))
 	total_coins_earned = int(d.get("total_coins_earned", 0))
@@ -166,8 +179,7 @@ func save_data() -> void:
 			f.close()
 			ok = true
 	if not ok:
-		printerr("NVSaveData: failed to write save file")
-
+	
 func _to_json() -> String:
 	var d: Dictionary = {
 		"best_score": best_score,
@@ -194,6 +206,7 @@ func _to_json() -> String:
 		"ghost_enabled": ghost_enabled,
 		"film_grain": film_grain,
 		"best_distance": best_distance,
+		"version": version,
 	}
 	return JSON.stringify(d)
 

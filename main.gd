@@ -52,6 +52,13 @@ var slow_mo_active: bool = false
 # Point 92: rewarded revive, once per run, hooks only.
 var revive_used_this_run: bool = false
 
+# Point 102: session goal ladder (1/3/5/10 min goals, toast + coin bonus).
+var _session_time: float = 0.0
+var _session_rooms: int = 0
+var _session_coins: int = 0
+var _session_perfects: int = 0
+var _session_goals: Array = []
+
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
 
@@ -103,6 +110,9 @@ var pit_saves_left: int = 0
 # Juice / timing
 var hitstop_until: float = 0.0
 var shake: float = 0.0
+# Point 97: clamp the first delta after the window regains focus so a large
+# tab-away gap never jumps the sim / run clock (no physics jump on regain).
+var _delta_guard: bool = false
 var interstitial_shown: bool = false
 
 # Camera / juice (sunset painterly look)
@@ -182,6 +192,7 @@ func _ready() -> void:
 	ui.retry_pressed.connect(_restart_run)
 	ui.title_pressed.connect(_goto_title)
 	ui.card_chosen.connect(_on_card_chosen)
+	ui.next_pressed.connect(_on_next_pressed)
 	ui.reroll_pressed.connect(_reroll_draft)
 	ui.shop_buy.connect(_on_shop_buy)
 	ui.shop_unlock_skin.connect(_on_shop_unlock_skin)
@@ -228,11 +239,15 @@ func _ready() -> void:
 	portal.notify_ready()
 
 func _notification(what: int) -> void:
-	# Point 84: auto-pause when the window loses focus. Never auto-resume — the
-	# player resumes intentionally from the pause menu.
+	# Point 84 + 97: focus/blur safety. On blur: auto-pause + mute audio. Never
+	# auto-resume — the player resumes intentionally from the pause menu. On
+	# regain: clamp the next delta so a tab-away gap never jumps the sim.
 	if what == MainLoop.NOTIFICATION_WM_FOCUS_OUT:
 		if state == GameState.PLAYING:
 			_pause_game()
+		audio.set_muted(true)
+	elif what == MainLoop.NOTIFICATION_WM_FOCUS_IN:
+		_delta_guard = true
 
 # Build gameplay layers (world, hazards, ragdoll, fx) once, lazily on first run start.
 # Keeping this out of _ready() keeps the title screen lightweight for startup memory.
@@ -312,6 +327,12 @@ func _begin_run(daily_run: bool) -> void:
 
 func _new_run(daily_run: bool) -> void:
 	_begin_run(daily_run)
+	# Point 102: fresh session goal ladder for this run.
+	_session_time = 0.0
+	_session_rooms = 0
+	_session_coins = 0
+	_session_perfects = 0
+	_gen_session_goals()
 	_load_room(1)
 	ui.show_gameplay()
 	portal.gameplay_start()
@@ -487,6 +508,11 @@ func _try_launch() -> void:
 # --- Physics step ---
 
 func _physics_process(delta: float) -> void:
+	# Point 97: clamp delta on focus regain so a tab-away gap cannot jump the sim.
+	if _delta_guard:
+		delta = min(delta, 0.05)
+		_delta_guard = false
+
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < hitstop_until:
 		return                          # hitstop freezes the simulation
@@ -708,10 +734,17 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 	hazard_layer.time_scale(0.7)
 	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.45
 	_check_goals()
+	# Point 103: +5 CLOSE bonus for razor-close grazes (inside half of near-miss distance).
+	var _nm_dist: float = (ragdoll.get_center() - pos).length()
+	if _nm_dist < 11.0:
+		score += 5
+		fx_layer.damage_number(pos, 5, NVConfig.COLORS.violet, true, label="+5 CLOSE")
+		fx_layer.ring(pos, 16.0, NVConfig.COLORS.violet, 0.15, 2.0)
 	_update_hud()
 
 func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	coins_run += value
+	_session_coins += value        # point 102
 	if kind == "gem":
 		score += int(SCORE.gem)
 	fx_layer.burst(pos, NVConfig.COLORS.gold, 5)
@@ -737,6 +770,9 @@ func _on_exit_reached() -> void:
 	if state != GameState.PLAYING or exit_reached_this_room:
 		return
 	exit_reached_this_room = true
+	# Point 102: perfect landing — exit reached with zero impacts this room.
+	if flick_impacts == 0:
+		_session_perfects += 1
 	# Point 80: goal banner confetti burst pooled, web-safe.
 	# Point 81: reduce-flash dims confetti/strobes.
 	if not save.reduce_flash:
@@ -771,7 +807,9 @@ func _clear_room() -> void:
 	var clear_points: int = 500 * current_room + 150 * flicks_left
 	score += clear_points
 	coins_run += int(floor(float(clear_points) / 120.0))
+	_session_coins += int(floor(float(clear_points) / 120.0))        # point 102
 	rooms_cleared_run += 1
+	_session_rooms += 1        # point 102: session rooms counter
 	_check_goals()
 
 	_unlock("first_clear")
@@ -787,6 +825,16 @@ func _clear_room() -> void:
 		_unlock("no_helmet")
 	fx_layer.confetti_burst(Vector2(640.0, 360.0), 20, 300.0, 1.0, NVConfig.COLORS.gold)
 
+	# Point 101: one-more-room hook — tease the next room on the draft screen.
+	var _next_name: String = ""
+	var _teaser_kind: String = ""
+	if not (current_room >= ROOMS_TOTAL and not endless_mode):
+		var _seed_value: int = daily_key.hash() if daily else run_seed
+		var _next_room: Dictionary = NVRoomGen.generate(_seed_value, current_room + 1)
+		_next_name = endless_mode and "ENDLESS %d" % [endless_level + 1] or "ROOM %d" % [current_room + 1]
+		if _next_room.has("hazards") and _next_room.hazards.size() > 0:
+			_teaser_kind = String(_next_room.hazards[0]["kind"])
+
 	if current_room >= ROOMS_TOTAL:
 		if not endless_mode:
 			# First time clearing all 8 rooms: win, then enter endless mode.
@@ -801,12 +849,12 @@ func _clear_room() -> void:
 		# Endless mode continues: draft for next room instead of ending the run.
 		_draft_choices = _pick_draft_cards()
 		_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
-		ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll())
+		ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll(), _next_name, _teaser_kind)
 		return
 
 	_last_payout_text = "ROOM %d CLEARED   +%d pts   %d coins" % [current_room, clear_points, int(floor(float(clear_points) / 120.0))]
 	_draft_choices = _pick_draft_cards()
-	ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll())
+	ui.show_draft(_draft_choices, current_room, _last_payout_text, _can_reroll(), _next_name, _teaser_kind)
 
 # --- Goals ladder (point 34) ---
 
@@ -851,6 +899,7 @@ func _check_goals() -> void:
 			_goals_completed += 1
 			var reward: int = int(g.has("reward") and g.reward or 25)
 			coins_run += reward
+			_session_coins += reward        # point 102
 			save.add_coins(reward)
 			ui.push_toast("GOAL COMPLETE", String(g.desc), NVConfig.COLORS.gold, "trophy")
 			just_completed.append(g)
@@ -863,6 +912,58 @@ func _check_goals() -> void:
 				all_done = false
 		if all_done and _goals.size() > 0:
 			_gen_goals()
+
+# Point 102: session goal ladder (1/3/5/10 min goals, toast + coin bonus).
+
+func _gen_session_goals() -> void:
+	_session_goals = [
+		{"minute": 1, "kind": "rooms", "target": 3, "desc": "Clear 3 rooms", "reward": 50, "done": false, "active": false},
+		{"minute": 3, "kind": "coins", "target": 50, "desc": "Collect 50 coins", "reward": 75, "done": false, "active": false},
+		{"minute": 5, "kind": "perfect", "target": 1, "desc": "1 perfect landing", "reward": 100, "done": false, "active": false},
+		{"minute": 10, "kind": "rooms", "target": 10, "desc": "Clear 10 rooms", "reward": 150, "done": false, "active": false},
+	]
+
+func _session_goal_text() -> String:
+	var found: bool = false
+	var best_minute: int = 0
+	var best_desc: String = ""
+	for g in _session_goals:
+		if g.has("done") and g.done:
+			continue
+		if not found or int(g.minute) < best_minute:
+			found = true
+			best_minute = int(g.minute)
+			best_desc = String(g.desc)
+	if not found:
+		return ""
+	return "SESSION GOAL (%d:00): %s" % [best_minute, best_desc]
+
+func _tick_session_goals() -> void:
+	var just_completed: Array = []
+	for g in _session_goals:
+		if g.has("done") and g.done:
+			continue
+		if not (g.has("active") and g.active):
+			if _session_time >= float(g.minute) * 60.0:
+				g.active = true
+		if not (g.has("active") and g.active):
+			continue
+		var done: bool = false
+		match g.kind:
+			"rooms": done = _session_rooms >= int(g.target)
+			"coins": done = _session_coins >= int(g.target)
+			"perfect": done = _session_perfects >= int(g.target)
+		if done:
+			g.done = true
+			var reward: int = int(g.has("reward") and g.reward or 25)
+			coins_run += reward
+			_session_coins += reward
+			save.add_coins(reward)
+			save.save_data()
+			ui.push_toast("SESSION GOAL", String(g.desc), NVConfig.COLORS.gold, "trophy")
+			just_completed.append(g)
+	if just_completed.size() > 0:
+		_update_hud()
 
 func _pick_draft_cards() -> Array:
 	var eligible: Array = []
@@ -908,6 +1009,7 @@ func _on_card_chosen(index: int) -> void:
 
 	if choice.has("id") and choice["id"] == "__coins__":
 		coins_run += 25
+		_session_coins += 25        # point 102
 		audio.play("coin")
 		fx_layer.damage_number(Vector2(640.0, 200.0), 25, NVConfig.COLORS.gold, label="+25 COINS")
 	else:
@@ -920,6 +1022,17 @@ func _on_card_chosen(index: int) -> void:
 		if id == "encore":
 			flicks_bonus_next += 1
 
+	_draft_choices = []
+	if current_room >= ROOMS_TOTAL and not endless_mode:
+		_end_run(victory: true)
+	else:
+		_advance_room()
+
+func _on_next_pressed() -> void:
+	# Point 101: one-more-room — skip the draft and start the next room with one tap.
+	if state != GameState.DRAFT:
+		return
+	ui.hide_draft()
 	_draft_choices = []
 	if current_room >= ROOMS_TOTAL and not endless_mode:
 		_end_run(victory: true)
@@ -1133,44 +1246,45 @@ func _toggle_mute() -> void:
 		save.muted = muted
 		save.save_data()
 
-	func _toggle_ghost() -> void:
-		save.ghost_enabled = not save.ghost_enabled
-		save.save_data()
-		if state == GameState.PAUSED:
-			ui.show_pause(_pause_data())
+func _toggle_ghost() -> void:
+	save.ghost_enabled = not save.ghost_enabled
+	save.save_data()
+	if state == GameState.PAUSED:
+		ui.show_pause(_pause_data())
 
-	func _refresh_pause() -> void:
-		if state == GameState.PAUSED:
-			ui.show_pause(_pause_data())
+func _refresh_pause() -> void:
+	if state == GameState.PAUSED:
+		ui.show_pause(_pause_data())
 
-	func _pause_data() -> Dictionary:
-		return {
-			"muted": audio.is_muted(),
-			"room": current_room,
-			"score": score,
-			"ghost": save.ghost_enabled,
-			"reduce_shake": save.reduce_shake,
-			"reduce_flash": save.reduce_flash,
-			"larger_aim_dots": save.larger_aim_dots,
-		"film_grain": save.film_grain,
-		"slow_mo": slow_mo_active,
-		"slow_mo_offered": slow_mo_offered,
-		}
+func _pause_data() -> Dictionary:
+	return {
+		"muted": audio.is_muted(),
+		"room": current_room,
+		"score": score,
+		"ghost": save.ghost_enabled,
+		"reduce_shake": save.reduce_shake,
+		"reduce_flash": save.reduce_flash,
+		"larger_aim_dots": save.larger_aim_dots,
+	"film_grain": save.film_grain,
+	"slow_mo": slow_mo_active,
+	"slow_mo_offered": slow_mo_offered,
+	"session_goal": _session_goal_text(),
+	}
 
-	func _toggle_shake() -> void:
-		save.reduce_shake = not save.reduce_shake
-		save.save_data()
-		_refresh_pause()
+func _toggle_shake() -> void:
+	save.reduce_shake = not save.reduce_shake
+	save.save_data()
+	_refresh_pause()
 
-	func _toggle_flash() -> void:
-		save.reduce_flash = not save.reduce_flash
-		save.save_data()
-		_refresh_pause()
+func _toggle_flash() -> void:
+	save.reduce_flash = not save.reduce_flash
+	save.save_data()
+	_refresh_pause()
 
-	func _toggle_dots() -> void:
-		save.larger_aim_dots = not save.larger_aim_dots
-		save.save_data()
-		_refresh_pause()
+func _toggle_dots() -> void:
+	save.larger_aim_dots = not save.larger_aim_dots
+	save.save_data()
+	_refresh_pause()
 
 func _toggle_film_grain() -> void:
 	save.film_grain = not save.film_grain
@@ -1306,6 +1420,7 @@ func _title_data() -> Dictionary:
 		"equipped_skin": save.equipped_skin,
 		"version": VERSION,
 		"daily_streak": save.daily_streak,
+		"session_goal": _session_goal_text(),
 	}
 
 func _update_hud() -> void:
@@ -1336,6 +1451,15 @@ func _update_hud() -> void:
 # --- Presentation step ---
 
 func _process(delta: float) -> void:
+	# Point 97: clamp delta on focus regain so a tab-away gap cannot jump the sim.
+	if _delta_guard:
+		delta = min(delta, 0.05)
+		_delta_guard = false
+	# Point 102: session clock runs while a session is active (not on title / game over).
+	if state != GameState.TITLE and state != GameState.OVER:
+		_session_time += delta
+	_tick_session_goals()
+
 	# Style chain decay.
 	if style_chain > 0:
 		style_timer += delta

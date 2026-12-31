@@ -30,6 +30,7 @@ signal map_pressed()
 signal map_replay(room: int)
 signal revive_pressed()
 signal slow_mo_pressed()
+signal next_pressed()
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -91,6 +92,12 @@ var _title_endless_unlocked: bool = false
 var _title_endless_best: int = 0
 var _title_version: String = ""
 var _title_daily_streak: int = 0
+# Point 101: next-room teaser on the draft screen.
+var _next_name: String = ""
+var _teaser_kind: String = ""
+# Point 102: session goal text shown on title / pause screens.
+var _title_session_goal: String = ""
+var _pause_session_goal: String = ""
 # Map screen (point 85).
 var _map_best_room: int = 0
 var _map_endless: bool = false
@@ -120,6 +127,7 @@ func show_title(data: Dictionary = {}) -> void:
 	_title_endless_best = data.has("endless_best") and int(data["endless_best"]) or 0
 	_title_version = String(data.has("version") and data["version"] or "")
 	_title_daily_streak = int(data.has("daily_streak") and data["daily_streak"] or 0)
+	_title_session_goal = data.has("session_goal") and String(data["session_goal"]) or ""
 	_muted = data.has("muted") and data.muted
 	# Three big mode cards (point 83): Rooms / Endless / Daily Seed.
 	var card_w: float = 300.0
@@ -146,16 +154,27 @@ func set_hud(hud: Dictionary) -> void:
 	# Update HUD labels. Called from main.gd each frame; labels drawn in _draw().
 	# hud keys: room, rooms_total, flicks, flick_max, score, style_mult, style_t,
 	#   coins, best_score, time, touch_mode, muted, daily, hint_active
-	pass  # state is read directly from the dict each frame in _draw via _hud cache
 	_hud = hud
+	# Point 96: keep the HUD mute button label in sync with audio state so
+	# touch players see the current mute status (M key also toggles it).
+	var muted: bool = hud.has("muted") and hud.muted
+	if muted != _muted:
+		_muted = muted
+		if screen_name == "gameplay":
+			for b in _btns:
+				if b.has("label") and (String(b.label) == "SOUND" or String(b.label) == "MUTE"):
+					b.label = muted_icon(_muted)
+					break
 
 var _hud: Dictionary = {}
 
-func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool) -> void:
+func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool, next_name: String = "", teaser_kind: String = "") -> void:
 	screen_name = "draft"
 	_payout_text = payout_text
 	clear_btns()
 	_draft_choices = choices.duplicate()
+	_next_name = next_name
+	_teaser_kind = teaser_kind
 	var cx: float = CENTER_X
 	var card_w: float = 280.0
 	var card_h: float = 400.0
@@ -174,6 +193,8 @@ func show_draft(choices: Array, room: int, payout_text: String, can_reroll: bool
 	# Reroll button (primary, bottom center).
 	if can_reroll:
 		add_btn(cx - 120.0, 620.0, 240.0, 56.0, "REROLL", reroll_pressed)
+	# Point 101: NEXT button — one tap starts the next room.
+	add_btn(cx + 20.0, 620.0, 220.0, 60.0, "NEXT ROOM", next_pressed)
 
 func hide_draft() -> void:
 	screen_name = "gameplay"
@@ -206,6 +227,7 @@ func show_pause(data: Dictionary = {}) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y
 	_muted = data.has("muted") and data.muted
+	_pause_session_goal = data.has("session_goal") and String(data["session_goal"]) or ""
 	_ghost = data.has("ghost") and data.ghost
 	_slow_mo = data.has("slow_mo") and data.slow_mo
 	add_btn(cx - 130.0, cy - 20.0, 260.0, 60.0, "RESUME", resume_pressed)
@@ -416,6 +438,9 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 			emit_signal("card_chosen", 0)
 		elif s == "gameover":
 			emit_signal("retry_pressed")
+	elif kc == KEY_N:
+		if screen_name == "draft":
+			emit_signal("next_pressed")
 	elif kc == KEY_ESCAPE:
 		var s: String = screen_name
 		if s == "gameover":
@@ -567,6 +592,9 @@ func _draw_title(sz: Vector2) -> void:
 	draw_text("DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART", DIM, 20.0, Vector2(cx, sz.y - 44.0), center=true)
 	# Point 90: version + credits line.
 	draw_text("RAGDOLL RICOCHET  v%s  •  synth sfx & music  •  procedural art" % [_title_version], DIM, 14.0, Vector2(cx, sz.y - 18.0), center=true)
+	# Point 102: next session goal on the title screen.
+	if _title_session_goal != "":
+		draw_text(_title_session_goal, DIM, 17.0, Vector2(cx, 630.0), center=true)
 
 func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Top-left: room + flicks.
@@ -643,6 +671,10 @@ func _draw_draft(sz: Vector2) -> void:
 	if payout != "":
 		draw_text(payout, GOLD, 26.0, Vector2(cx, 116.0), center=true)
 	draw_text("PICK A CARD", CYAN, 36.0, Vector2(cx, 154.0), center=true)
+	# Point 101: next-room teaser — name, silhouette, one-tap NEXT button.
+	if _teaser_kind != "":
+		draw_text("NEXT: %s" % [_next_name], CYAN, 20.0, Vector2(cx, 560.0), center=true)
+		_draw_teaser(Vector2(cx, 600.0), _teaser_kind)
 	# Card panels: frame-stable, drawn every frame from the cached choices.
 	var i: int = 0
 	while i < _draft_choices.size():
@@ -675,6 +707,43 @@ func _draw_draft(sz: Vector2) -> void:
 				draw_text(desc, TEXT, 14.0, Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + 182.0), center=true)
 		i += 1
 	draw_text("1-2-3-4 pick  •  REROLL swaps", DIM, 18.0, Vector2(cx, sz.y - 40.0), center=true)
+
+# Point 101: silhouette teaser of the next room's lead hazard.
+func _draw_teaser(c: Vector2, kind: String) -> void:
+	match kind:
+		"saw":
+			draw_circle(c, 18, SLATE)
+			draw_circle(c, 7, BG)
+			var step: float = 1.570796
+			for i in range(4):
+				var a: float = float(i) * step
+				draw_triangle(c + Vector2(cos(a), sin(a)) * 18.0,
+						c + Vector2(cos(a + 0.18), sin(a + 0.18)) * 22.0,
+						c + Vector2(cos(a - 0.18), sin(a - 0.18)) * 22.0, SLATE)
+		"crusher":
+			draw_rect(Rect2(c - Vector2(24.0, 16.0), Vector2(48.0, 32.0)), SLATE)
+		"laser":
+			draw_rect(Rect2(c - Vector2(5.0, 26.0), Vector2(10.0, 52.0)), VIOLET)
+			draw_rect(Rect2(c - Vector2(10.0, 4.0), Vector2(20.0, 8.0)), VIOLET)
+		"spikes":
+			draw_triangle(c + Vector2(0.0, -19.0), c + Vector2(-17.0, 15.0), c + Vector2(17.0, 15.0), RED)
+		"pit":
+			draw_rect(Rect2(c - Vector2(26.0, 11.0), Vector2(52.0, 22.0)), PANEL)
+			draw_rect(Rect2(c - Vector2(26.0, 11.0), Vector2(52.0, 22.0)), SLATE, false, 2.0)
+		"cannon":
+			draw_rect(Rect2(c - Vector2(12.0, 12.0), Vector2(24.0, 24.0)), SLATE)
+			draw_rect(Rect2(c + Vector2(6.0, -4.0), Vector2(10.0, 16.0)), SLATE)
+		"fan":
+			draw_circle(c, 16, SLATE)
+			draw_line(c + Vector2(-16.0, 0.0), c + Vector2(16.0, 0.0), SLATE, 2.0)
+			draw_line(c + Vector2(0.0, -16.0), c + Vector2(0.0, 16.0), SLATE, 2.0)
+		"spring":
+			draw_rect(Rect2(c - Vector2(12.0, 8.0), Vector2(24.0, 16.0)), SLATE)
+			draw_rect(Rect2(c - Vector2(6.0, 0.0), Vector2(12.0, 10.0)), CYAN)
+		"ball":
+			draw_circle(c, 15, DIM)
+		_:
+			draw_rect(Rect2(c - Vector2(16.0, 16.0), Vector2(32.0, 32.0)), DIM)
 
 func _draw_celebration(center: Vector2) -> void:
 	# Point 88: confetti burst for a new best run, drawn on the UI layer so it
@@ -742,6 +811,9 @@ func _draw_pause(sz: Vector2) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y
 	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 100.0), center=true)
+	# Point 102: next session goal on the pause screen.
+	if _pause_session_goal != "":
+		draw_text(_pause_session_goal, DIM, 17.0, Vector2(cx, cy + 300.0), center=true)
 
 func _draw_shop(sz: Vector2) -> void:
 	var cx: float = CENTER_X

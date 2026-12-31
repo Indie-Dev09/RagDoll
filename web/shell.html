@@ -99,7 +99,7 @@ body {
 	position: absolute;
 	left: 0;
 	right: 0;
-	bottom: 24%;
+	bottom: 30%;
 	text-align: center;
 	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
 	font-weight: 700;
@@ -109,6 +109,132 @@ body {
 	text-shadow: 0 0 12px #35E8FF;
 	pointer-events: none;
 }
+
+	/* Branded procedural ragdoll (no external assets) — point 94 */
+	#ragdoll {
+		position: absolute;
+		left: 50%;
+		top: 30%;
+		transform: translate(-50%, -50%);
+		width: 120px;
+		height: 140px;
+		pointer-events: none;
+		z-index: 2;
+	}
+	.ragdoll-part {
+		position: absolute;
+		background: #35E8FF;
+		border: 2px solid #0B0B1A;
+		box-sizing: border-box;
+	}
+	.ragdoll-head {
+		width: 34px; height: 34px;
+		left: 43px; top: 0;
+		border-radius: 50%;
+	}
+	.ragdoll-eyes {
+		position: absolute;
+		left: 8px; top: 10px;
+		width: 18px; height: 6px;
+	}
+	.ragdoll-eye {
+		position: absolute;
+		width: 6px; height: 6px;
+		background: #0B0B1A;
+		border-radius: 50%;
+	}
+	.ragdoll-eye.l { left: 2px; }
+	.ragdoll-eye.r { right: 2px; }
+	.ragdoll-body {
+		width: 8px; height: 52px;
+		left: 56px; top: 36px;
+		border-radius: 4px;
+	}
+	.ragdoll-scarf {
+		position: absolute;
+		left: 48px; top: 58px;
+		width: 24px; height: 14px;
+		background: #FFD24A;
+		border-radius: 4px 4px 0 0;
+	}
+	.ragdoll-limb {
+		width: 8px;
+		border-radius: 4px;
+		transform-origin: top center;
+	}
+	.ragdoll-arm-l { height: 46px; left: 40px; top: 46px; transform: rotate(-35deg); }
+	.ragdoll-arm-r { height: 46px; left: 72px; top: 46px; transform: rotate(35deg); }
+	.ragdoll-leg-l { height: 52px; left: 46px; top: 86px; transform: rotate(-20deg); }
+	.ragdoll-leg-r { height: 52px; left: 66px; top: 86px; transform: rotate(20deg); }
+	.ragdoll-limb::after {
+		content: '';
+		position: absolute;
+		left: -2px; bottom: 0;
+		width: 12px; height: 12px;
+		background: #35E8FF;
+		border: 2px solid #0B0B1A;
+		border-radius: 50%;
+	}
+	.ragdoll-arm-l::after { top: auto; bottom: -6px; left: -2px; }
+	.ragdoll-arm-r::after { top: auto; bottom: -6px; left: -2px; }
+	.ragdoll-leg-l::after { top: auto; bottom: -6px; left: -2px; }
+	.ragdoll-leg-r::after { top: auto; bottom: -6px; left: -2px; }
+
+	/* Rotating loading tip — point 94 */
+	#tip {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 16%;
+		text-align: center;
+		font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+		font-size: 13px;
+		color: #8A93B8;
+		pointer-events: none;
+		opacity: 0.85;
+		animation: tipFade 6s infinite;
+	}
+	@keyframes tipFade {
+		0%, 20% { opacity: 0.85; }
+		25%, 75% { opacity: 0; }
+		80%, 100% { opacity: 0.85; }
+	}
+
+	/* Portrait rotate hint — point 95 */
+	#rotate-hint {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		background-color: #0B0B1A;
+		display: none;
+		flex-direction: column;
+		justify-content: center;
+		align-items: center;
+		z-index: 100;
+		text-align: center;
+		font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+		color: #F2F5FF;
+	}
+	#rotate-hint.show { display: flex; }
+	#rotate-hint .icon {
+		font-size: 48px;
+		margin-bottom: 16px;
+		color: #35E8FF;
+	}
+	#rotate-hint h1 {
+		margin: 0 0 12px 0;
+		font-size: 28px;
+		letter-spacing: 0.18em;
+		text-transform: uppercase;
+	}
+	#rotate-hint p {
+		margin: 0;
+		font-size: 16px;
+		color: #8A93B8;
+	}
+
 		</style>
 		<!-- Playgama Bridge v2. Loaded normally (not async) so it can initialize before the engine starts. -->
 		<script src="https://bridge.playgama.com/v2/stable/playgama-bridge.js" onerror="window.NV_PLAY_FAILED=true" onload="window.NV_PLAY_LOADED=true"></script>
@@ -120,7 +246,11 @@ body {
 		<canvas id="canvas">
 			Your browser does not support the canvas tag.
 		</canvas>
-
+		<div id="rotate-hint">
+			<div class="icon">⬊</div>
+			<h1>Rotate to Landscape</h1>
+			<p>Turn your device sideways to play RAGDOLL RICOCHET</p>
+		</div>
 		<noscript>
 			Your browser does not support JavaScript.
 		</noscript>
@@ -130,6 +260,20 @@ body {
 			<progress id="status-progress"></progress>
 			<div id="status-notice"></div>
 			<div id="nv-loading">LOADING RAGDOLL RICOCHET</div>
+			<div id="ragdoll">
+				<div class="ragdoll-head"></div>
+				<div class="ragdoll-eyes">
+					<div class="ragdoll-eye l"></div>
+					<div class="ragdoll-eye r"></div>
+				</div>
+				<div class="ragdoll-body"></div>
+				<div class="ragdoll-scarf"></div>
+				<div class="ragdoll-limb ragdoll-arm-l"></div>
+				<div class="ragdoll-limb ragdoll-arm-r"></div>
+				<div class="ragdoll-limb ragdoll-leg-l"></div>
+				<div class="ragdoll-limb ragdoll-leg-r"></div>
+			</div>
+			<div id="tip">TIP: DRAG BACK TO LAUNCH, RELEASE TO FLY</div>
 		</div>
 
 		<script>
@@ -343,6 +487,23 @@ window.NVJS = (function () {
 		}
 	}, { passive: true });
 
+	// Point 95: portrait rotate hint + resize handling for portal iframes.
+	(function () {
+		var hint = document.getElementById('rotate-hint');
+		if (!hint) { return; }
+		function updateOrientation() {
+			var portrait = window.innerHeight > window.innerWidth;
+			if (portrait) {
+				hint.classList.add('show');
+			} else {
+				hint.classList.remove('show');
+			}
+		}
+		window.addEventListener('resize', updateOrientation);
+		window.addEventListener('orientationchange', updateOrientation);
+		updateOrientation();
+	})();
+
 	return {
 		platform: function () {
 			if (!state.initialized) { initialize(); }
@@ -449,6 +610,28 @@ const engine = new Engine(GODOT_CONFIG);
 		setStatusMode('progress');
 	}
 }());
+		<script>
+		// Point 94: rotate loading tips while the engine loads.
+		(function () {
+			var tipEl = document.getElementById('tip');
+			if (!tipEl) { return; }
+			var tips = [
+				'TIP: DRAG BACK TO LAUNCH, RELEASE TO FLY',
+				'TIP: HIT SPIKES AND SAWS FOR BONK POINTS',
+				'TIP: REACH THE GOLD PORTAL TO CLEAR A ROOM',
+				'TIP: CHAIN IMPACTS FOR STYLE MULTIPLIER',
+				'TIP: COLLECT COINS FOR STUNT SCHOOL UPGRADES',
+				'TIP: PRESS R TO RESTART, P TO PAUSE, M TO MUTE'
+			];
+			var i = 0;
+			function nextTip() {
+				tipEl.textContent = tips[i];
+				i = (i + 1) % tips.length;
+			}
+			nextTip();
+			setInterval(nextTip, 4000);
+		})();
+		</script>
 		</script>
 	</body>
 </html>
