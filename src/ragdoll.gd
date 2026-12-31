@@ -255,6 +255,14 @@ func get_velocity() -> Vector2:
 		return Vector2.ZERO
 	return torso.linear_velocity
 
+# Point 174: apply a wind gust force to all non-frozen bodies.
+func apply_wind(dir: Vector2, force: float) -> void:
+	if torso == null:
+		return
+	for b in _bodies:
+		if not b.freeze:
+			b.linear_velocity += dir * force
+
 func is_live() -> bool:
 	return _live
 

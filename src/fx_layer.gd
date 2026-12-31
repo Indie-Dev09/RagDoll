@@ -169,6 +169,13 @@ func ring(pos: Vector2, radius: float, color: Color, life: float = 0.35, width: 
 	}
 	_push(_rings, entry, CAP_RINGS)
 
+# Point 176: portal swirl — concentric rings at a portal exit, capped by CAP_RINGS.
+func portal_swirl(pos: Vector2, color: Color = NVConfig.COLORS.cyan, rings: int = 4) -> void:
+	var r: float = 8.0
+	for _ in range(rings):
+		ring(pos, r, color, life=0.5, width=3.0)
+		r += 10.0
+
 func lightning(points: PackedVector2Array, color: Color, life: float = 0.18, width: float = 3.0) -> void:
 	if points.size() < 2:
 		return

@@ -88,6 +88,9 @@ var _goal_completed: Array = []
 var _frame_time_acc: float = 0.0
 var _frame_samples: int = 0
 var _low_end: bool = false
+# Point 174: wind gusts — periodic sideways force + streaks (chaos rooms).
+var _wind_dir: Vector2 = Vector2.ZERO
+var _wind_until: float = 0.0
 
 # Point 121: per-run 60s funnel flag — counted once per run.
 var _funnel_60s_done: bool = false
@@ -813,6 +816,16 @@ func _physics_process(delta: float) -> void:
 		if _fall_vel.y > 60.0:
 			_slow_mo_until = now + 0.6
 			hazard_layer.time_scale(0.5)
+
+	# Point 174: wind gusts — periodic sideways push with streaks (chaos rooms).
+	if _wind_until <= 0.0 and is_launched and not settled and fx_layer != null:
+		if randf() < 0.02:
+			_wind_dir = Vector2(randf() * 2.0 - 1.0, 0.0).normalized()
+			_wind_until = 1.5
+			fx_layer.burst(ragdoll.get_center(), NVConfig.COLORS.cyan, 6, 200.0, 0.3, 2.0)
+	if _wind_until > 0.0:
+		_wind_until = maxf(_wind_until - delta, 0.0)
+		ragdoll.apply_wind(_wind_dir, 70.0 * delta)
 
 	if state == GameState.PLAYING and not get_tree().paused:
 		hazard_layer.update(delta)      # drives the deterministic room clock
