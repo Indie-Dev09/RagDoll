@@ -48,6 +48,10 @@ signal high_contrast_pressed()
 signal haptics_pressed()
 # Point 128: undo button on the gameplay HUD.
 signal undo_pressed()
+# Point 146: daily bonus chest on title.
+signal daily_bonus_pressed()
+# Point 142: coach mark completed by player action.
+signal coach_mark_done(mark: String)
 
 # --- Palette (locked) ---
 const BG := Color("#141428")
@@ -95,6 +99,19 @@ var _ad_busy: bool = false
 
 # Last chosen hover card index (draft).
 var _hover_card: int = -1
+# Point 142: coach mark state.
+var _coach_drag_visible: bool = false
+var _coach_release_visible: bool = false
+var _coach_bounce_visible: bool = false
+var _coach_mark_timer: float = 0.0
+
+# Point 146: daily bonus chest state on title.
+var _daily_bonus_visible: bool = false
+var _daily_bonus_coins: int = 0
+
+# Point 148: newcomer menu — limited mode set.
+var _title_limited: bool = false
+
 var _muted: bool = false
 var _ghost: bool = false
 var _shake: bool = false
@@ -203,6 +220,17 @@ func show_title(data: Dictionary = {}) -> void:
 	# Point 139: mode-card play counts + NEW dot if unplayed today.
 	_title_mode_play_counts = data.has("mode_play_counts") and data.mode_play_counts or {}
 	_title_mode_unplayed_today = data.has("mode_unplayed_today") and data.mode_unplayed_today or {}
+	# Point 144: first-session goal completion.
+	_title_first_clear_done = data.has("session_goal_clear_room1") and data.session_goal_clear_room1
+	# Point 145: weekly challenge progress.
+	_title_weekly_goal = data.has("weekly_challenge_goal") and String(data["weekly_challenge_goal"]) or "25 wall bounces"
+	_title_weekly_progress = data.has("weekly_challenge_progress") and int(data["weekly_challenge_progress"]) or 0
+	_title_weekly_awarded = data.has("weekly_challenge_awarded") and data.weekly_challenge_awarded
+	# Point 146: daily bonus chest.
+	_title_daily_bonus_visible = data.has("daily_bonus_visible") and data.daily_bonus_visible
+	_title_daily_bonus_coins = data.has("daily_bonus_coins") and int(data["daily_bonus_coins"]) or 0
+	# Point 148: newcomer menu — until first clear, limit title modes.
+	_title_limited = data.has("title_limited") and data.title_limited
 	# Four big mode cards (points 83/124): Rooms / Endless / Daily Seed / Weekly.
 	var card_w: float = 260.0
 	var card_h: float = 240.0
@@ -220,15 +248,23 @@ func show_title(data: Dictionary = {}) -> void:
 	var _endless_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("endless"))
 	var _daily_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("daily"))
 	var _weekly_new: bool = not (_title_mode_unplayed_today.has(_today) and _title_mode_unplayed_today[_today].has("weekly"))
-	add_btn(start_x, card_y, card_w, card_h, "ROOMS %d%s" % [_room_count, _room_new and " NEW" or ""], play_pressed)
-	add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS %d%s" % [_endless_count, _endless_new and " NEW" or ""], endless_pressed)
-	add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""], daily_pressed)
-	add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""], weekly_pressed)
+	# Point 148: newcomer menu — until first clear, only Play + Daily + mute.
+	if _title_limited:
+		add_btn(start_x, card_y, card_w, card_h, "ROOMS %d%s" % [_room_count, _room_new and " NEW" or ""], play_pressed)
+		add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""], daily_pressed)
+	else:
+		add_btn(start_x, card_y, card_w, card_h, "ROOMS %d%s" % [_room_count, _room_new and " NEW" or ""], play_pressed)
+		add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS %d%s" % [_endless_count, _endless_new and " NEW" or ""], endless_pressed)
+		add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""], daily_pressed)
+		add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""], weekly_pressed)
 	# Progress map (point 85).
 	add_btn(SAFE_LEFT, card_y + card_h + 8.0, 100.0, 44.0, "MAP", map_pressed)
 	# Point 122: continue card — one-tap resume of a quit run.
 	if _title_continue_room > 0:
 		add_btn(cx - 200.0, card_y + card_h + 8.0, 400.0, 44.0, "CONTINUE - ROOM %d" % [_title_continue_room], continue_pressed)
+	# Point 146: daily bonus chest — once per day, tap to open.
+	if _title_daily_bonus_visible:
+		add_btn(cx - 110.0, card_y + card_h + 60.0, 220.0, 52.0, "DAILY BONUS +%dc" % [_title_daily_bonus_coins], daily_bonus_pressed)
 	# Mute button (top right).
 	add_btn(SAFE_RIGHT - 56.0, SAFE_TOP + 6.0, 48.0, 48.0, muted_icon(_muted), mute_pressed)
 
@@ -805,7 +841,32 @@ func _draw_title(sz: Vector2) -> void:
 	var hint_line: String = "DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART"
 	if _title_session_goal != "":
 		hint_line = hint_line + "   |   NEXT SESSION: " + _title_session_goal
-	draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
+draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
+	# Point 142: coach marks — three contextual overlays that dismiss on doing.
+	if not _title_first_clear_done:
+		if _coach_drag_visible:
+			draw_rect(Rect2(cx - 180.0, cy + 100.0, 360.0, 80.0), PANEL, true, 10.0)
+			draw_rect(Rect2(cx - 180.0, cy + 100.0, 360.0, 80.0), GOLD, false, 2.0)
+			draw_text("COACH: DRAG BACK TO AIM", GOLD, 24.0, Vector2(cx, cy + 116.0), center=true)
+			draw_text("Pull back on the doll to set launch power.", TEXT, 18.0, Vector2(cx, cy + 142.0), center=true)
+		if _coach_release_visible:
+			draw_rect(Rect2(cx - 180.0, cy + 190.0, 360.0, 80.0), PANEL, true, 10.0)
+			draw_rect(Rect2(cx - 180.0, cy + 190.0, 360.0, 80.0), GOLD, false, 2.0)
+			draw_text("COACH: RELEASE TO FLICK", GOLD, 24.0, Vector2(cx, cy + 206.0), center=true)
+			draw_text("Let go to launch — ricochet off walls for combos.", TEXT, 18.0, Vector2(cx, cy + 232.0), center=true)
+		if _coach_bounce_visible and _coach_bounce_count > 0:
+			draw_rect(Rect2(cx - 180.0, cy + 280.0, 360.0, 80.0), PANEL, true, 10.0)
+			draw_rect(Rect2(cx - 180.0, cy + 280.0, 360.0, 80.0), CYAN, false, 2.0)
+			draw_text("COACH: WALL BOUNCE COMBO", CYAN, 24.0, Vector2(cx, cy + 296.0), center=true)
+			draw_text("Bounce off walls to multiply your score (%dx)." % [_coach_bounce_count], TEXT, 18.0, Vector2(cx, cy + 322.0), center=true)
+	# Point 146: daily bonus chest visual on title.
+	if _title_daily_bonus_visible:
+		var chest_x: float = cx
+		var chest_y: float = 600.0
+		draw_rect(Rect2(chest_x - 60.0, chest_y, 120.0, 70.0), PANEL, true, 12.0)
+		draw_rect(Rect2(chest_x - 60.0, chest_y, 120.0, 70.0), GOLD, false, 3.0)
+		draw_text("DAILY BONUS", GOLD, 26.0, Vector2(chest_x, chest_y + 14.0), center=true)
+		draw_text("+ %d coins" % [_title_daily_bonus_coins], TEXT, 22.0, Vector2(chest_x, chest_y + 46.0), center=true)
 	# Point 90: version + credits line. Long-press here (0.6 s) reveals the
 	# Point 121 local funnel counters (hidden debug readout, no network SDK).
 	_debug_rect = Rect2(cx - 260.0, 696.0, 520.0, 30.0)

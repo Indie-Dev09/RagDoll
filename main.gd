@@ -126,6 +126,48 @@ var _double_coins_used: bool = false
 # Point 139: mode play counts + NEW dot if unplayed today.
 var _mode_play_counts: Dictionary = {}
 
+# Point 141: first-10-seconds guided room state.
+var _first_10s_guided: bool = false
+var _first_10s_target: Vector2 = Vector2.ZERO
+var _first_10s_coin_arc: bool = false
+var _first_10s_nice_bounce: bool = false
+
+# Point 142: three coach marks — drag/release/bounce.
+var _coach_drag_done: bool = false
+var _coach_release_done: bool = false
+var _coach_bounce_done: bool = false
+var _coach_bounce_count: int = 0
+
+# Point 143: failure help — per-room fail count and cause-specific tips.
+var _fail_count_room: int = 0
+var _fail_reason_last: String = 
+
+# Point 144: first-session goal ladder — 4 stages.
+var _first_session_goal_clear_room1: bool = false
+var _first_session_goal_2_bounce: bool = false
+var _first_session_goal_10_coins: bool = false
+var _first_session_goal_try_mode: bool = false
+
+# Point 145: weekly challenge card.
+var _weekly_challenge_goal: String = "25 wall bounces"
+var _weekly_challenge_progress: int = 0
+var _weekly_challenge_type: String = "bounces"
+
+# Point 146: daily bonus chest.
+var _daily_bonus_available: bool = false
+var _daily_bonus_coins: int = 0
+
+# Point 147: drop-off funnel counters.
+var _funnel_first_room_started: bool = false
+var _funnel_fails_before_clear: int = 0
+var _funnel_coach_completed: bool = false
+
+# Point 148: newcomer menu simplification.
+var _title_first_clear_done: bool = false
+
+# Point 149: near-miss close-to-best.
+var _near_miss_close_best_score: int = 0
+
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
 
@@ -289,6 +331,8 @@ func _ready() -> void:
 	ui.undo_pressed.connect(_undo_flick)
 	ui.hint_pressed.connect(_on_hint_pressed)
 	ui.double_coins_pressed.connect(_on_double_coins_pressed)
+	ui.daily_bonus_pressed.connect(_on_daily_bonus_pressed)
+	ui.coach_mark_done.connect(_on_coach_mark_done)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
@@ -1744,7 +1788,115 @@ func _on_double_coins_pressed() -> void:
 		ui.push_toast("DOUBLE COINS", "Run coins doubled!", NVConfig.COLORS.gold, "trophy")
 		_update_hud()
 
-# Point 128: undo last flick — restores pre-flick pos/velocity once per room,
+# Point 141: first-10-seconds guided room — show drag cue, ricochet target, Nice bounce.
+func _on_coach_mark_done(mark: String) -> void:
+	if mark == "drag":
+		_coach_drag_done = true
+	elif mark == "release":
+		_coach_release_done = true
+	elif mark == "bounce":
+		_coach_bounce_done = true
+	# Persist coach completion.
+	if _coach_drag_done and _coach_release_done and _coach_bounce_done and not _funnel_coach_completed:
+		_funnel_coach_completed = true
+		save.funnel_coach_completed = true
+		save.save_data()
+	_update_hud()
+
+# Point 144: first-session goal ladder — check completion.
+func _check_first_session_goal(kind: String) -> void:
+	if save.session_goal_clear_room1 and save.session_goal_2_bounce and save.session_goal_10_coins and save.session_goal_try_daily_endless:
+		return  # All done
+	just_done = false
+	if kind == "clear_room1" and not save.session_goal_clear_room1 and current_room == 1 and rooms_cleared_run > 0:
+		save.session_goal_clear_room1 = true
+		just_done = true
+	if kind == "2_bounce" and not save.session_goal_2_bounce and flicks_used_room >= 2:
+		save.session_goal_2_bounce = true
+		just_done = true
+	if kind == "10_coins" and not save.session_goal_10_coins and coins_run >= 10:
+		save.session_goal_10_coins = true
+		just_done = true
+	if kind == "try_mode" and not save.session_goal_try_daily_endless and (daily or weekly or endless_mode):
+		save.session_goal_try_daily_endless = true
+		just_done = true
+	if just_done:
+		save.save_data()
+		ui.push_toast("FIRST GOAL", "+10 coins", NVConfig.COLORS.gold, "trophy")
+		save.add_coins(10)
+
+# Point 143: failure help — after 2 fails same room, show cause-specific tip.
+func _show_failure_help(cause: String) -> None:
+	_fails_same_room_increment()
+	if _fail_count_room < 2:
+		return
+	if save.failure_tip_shown:
+		return  # Already shown this session
+	var tip: String = "Try a gentler pull — less power, more control."
+	if cause == "too_hard":
+		tip = "Ease back on the pull — shorter drag = softer launch."
+	elif cause == "too_soft":
+		tip = "Pull a bit further — give the doll enough speed to reach the exit."
+	elif cause == "hazard_timing":
+		tip = "Wait for the hazard to move, then launch into the gap."
+	elif cause == "missed_exit":
+		tip = "Aim toward the glowing exit marker — it’s always at the far side."
+	ui.push_toast("TIP", tip, NVConfig.COLORS.cyan, "trophy")
+	save.failure_tip_shown = true
+	save.save_data()
+	# Offer free practice ghost.
+	save.practice_ghost_available = true
+	save.save_data()
+
+func _fails_same_room_increment() -> None:
+	_fail_count_room += 1
+	save.fails_same_room = max(save.fails_same_room, _fail_count_room)
+	save.save_data()
+
+# Point 146: daily bonus chest — once per day, streak-scaled coins.
+func _check_daily_bonus() -> None:
+	var today: String = NVConfig.daily_seed_string()
+	if save.last_daily_bonus_date == today:
+		_daily_bonus_available = false
+		return
+	_daily_bonus_available = true
+	# Scale slightly with comeback streak.
+	var streak: int = save.comeback_days_since_last
+	_daily_bonus_coins = 25 + min(streak * 5, 50)  # 25-75 coins based on streak
+
+func _on_daily_bonus_pressed() -> None:
+	if not _daily_bonus_available:
+		return
+	var today: String = NVConfig.daily_seed_string()
+	save.coins += _daily_bonus_coins
+	save.total_coins_earned += _daily_bonus_coins
+	save.last_daily_bonus_date = today
+	save.daily_bonus_streak += 1
+	save.save_data()
+	_daily_bonus_available = false
+	ui.push_toast("DAILY BONUS", "+ %d coins" % [_daily_bonus_coins], NVConfig.COLORS.gold, "trophy")
+	_update_hud()
+
+# Point 149: near-miss close-to-best — check if run ended near best score.
+func _check_near_miss_close() -> None:
+	if victory_global():
+		return  # Victory isn't a near-miss
+	if save.near_miss_close_shown:
+		return
+	var score_gap: int = save.best_score - score
+	if score_gap > 0 and score_gap <= 200:  # Within a few coins worth of points
+		save.near_miss_close_best_score = score_gap
+		save.near_miss_close_shown = true
+		save.save_data()
+
+func victory_global() -> bool:
+	# Helper: check if last run was a victory.
+	return _last_over_data.has("victory") and _last_over_data["victory"]
+
+# Point 148: newcomer menu simplification — check if title should show limited modes.
+func _title_limited_modes() -> bool:
+	# Until first room1 clear, show only Play + Daily + mute.
+	return not save.session_goal_clear_room1 and not save.funnel_room1_clear
 # costs the 3rd mastery star (undo rooms cap at 2 stars).
 func _undo_flick() -> void:
 	if not _undo_available or _undo_used_this_room or state != GameState.PLAYING:

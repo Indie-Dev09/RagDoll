@@ -138,6 +138,51 @@ var mode_unplayed_today: Dictionary = {}
 var ttf_ms: float = 0.0
 var room_gen_ms: float = 0.0
 
+# Point 141: first-10-seconds guided room state.
+var first_10s_hook_done: bool = false
+var first_success_shown: bool = false
+
+# Point 142: three coach marks — seen/dismissed states.
+var coach_drag_seen: bool = false
+var coach_release_seen: bool = false
+var coach_bounce_seen: bool = false
+
+# Point 143: failure help — per-room fail count and tip shown.
+var fails_same_room: int = 0
+var failure_tip_shown: bool = false
+var practice_ghost_available: bool = false
+
+# Point 144: first-session goal ladder — stages 1-4 completion.
+var session_goal_clear_room1: bool = false
+var session_goal_2_bounce: bool = false
+var session_goal_10_coins: bool = false
+var session_goal_try_daily_endless: bool = false
+
+# Point 145: weekly challenge card — rotating goal + local progress.
+var weekly_challenge_goal: String = "25 wall bounces"
+var weekly_challenge_progress: int = 0
+var weekly_challenge_awarded: bool = false
+
+# Point 146: daily bonus chest — once per day, streak-scaled coins.
+var last_daily_bonus_date: String = 
+var daily_bonus_streak: int = 0
+
+# Point 147: drop-off funnel counters — local only.
+var funnel_first_room_started: int = 0
+var funnel_first_room_cleared: int = 0
+var funnel_fails_before_first_clear: int = 0
+var funnel_coach_completed: bool = false
+var funnel_mode_first_plays: Dictionary = {}
+
+# Point 148: newcomer menu simplification — unlocked title modes.
+var title_modes_unlocked: Dictionary = {}
+
+# Point 149: near-miss close-to-best tracking.
+var near_miss_close_best_score: int = 0
+var near_miss_close_shown: bool = false
+
+# Point 150: perf/size guard — no new assets (no new fields needed).
+
 func _init() -> void:
 	_reset_defaults()
 
@@ -231,6 +276,41 @@ func _reset_defaults() -> void:
 	# Point 140: perf budget debug readout fields.
 	ttf_ms = 0.0
 	room_gen_ms = 0.0
+	# Point 141: first-10-seconds guided room state.
+	first_10s_hook_done = false
+	first_success_shown = false
+	# Point 142: three coach marks.
+	coach_drag_seen = false
+	coach_release_seen = false
+	coach_bounce_seen = false
+	# Point 143: failure help.
+	fails_same_room = 0
+	failure_tip_shown = false
+	practice_ghost_available = false
+	# Point 144: first-session goal ladder.
+	session_goal_clear_room1 = false
+	session_goal_2_bounce = false
+	session_goal_10_coins = false
+	session_goal_try_daily_endless = false
+	# Point 145: weekly challenge card.
+	weekly_challenge_goal = "25 wall bounces"
+	weekly_challenge_progress = 0
+	weekly_challenge_awarded = false
+	# Point 146: daily bonus chest.
+	last_daily_bonus_date = ""
+	daily_bonus_streak = 0
+	# Point 147: drop-off funnel counters.
+	funnel_first_room_started = 0
+	funnel_first_room_cleared = 0
+	funnel_fails_before_first_clear = 0
+	funnel_coach_completed = false
+	funnel_mode_first_plays = {}
+	# Point 148: newcomer menu simplification.
+	title_modes_unlocked = {}
+	# Point 149: near-miss close-to-best.
+	near_miss_close_best_score = 0
+	near_miss_close_shown = false
+	# Point 150: perf/size guard — no new assets (no new fields needed).
 	version = SAVE_VERSION
 
 func load_data() -> void:
@@ -424,6 +504,52 @@ func _apply_dict(d: Dictionary) -> void:
 	# Point 140: perf budget debug readout fields.
 	ttf_ms = max(0.0, float(d.get("ttf_ms", 0.0)))
 	room_gen_ms = max(0.0, float(d.get("room_gen_ms", 0.0)))
+	# Point 141: first-10-seconds guided room state.
+	first_10s_hook_done = bool(d.get("first_10s_hook_done", false))
+	first_success_shown = bool(d.get("first_success_shown", false))
+	# Point 142: three coach marks.
+	coach_drag_seen = bool(d.get("coach_drag_seen", false))
+	coach_release_seen = bool(d.get("coach_release_seen", false))
+	coach_bounce_seen = bool(d.get("coach_bounce_seen", false))
+	# Point 143: failure help.
+	fails_same_room = int(clamp(int(d.get("fails_same_room", 0)), 0, 10000))
+	failure_tip_shown = bool(d.get("failure_tip_shown", false))
+	practice_ghost_available = bool(d.get("practice_ghost_available", false))
+	# Point 144: first-session goal ladder.
+	session_goal_clear_room1 = bool(d.get("session_goal_clear_room1", false))
+	session_goal_2_bounce = bool(d.get("session_goal_2_bounce", false))
+	session_goal_10_coins = bool(d.get("session_goal_10_coins", false))
+	session_goal_try_daily_endless = bool(d.get("session_goal_try_daily_endless", false))
+	# Point 145: weekly challenge card.
+	weekly_challenge_goal = String(d.get("weekly_challenge_goal", "25 wall bounces"))
+	weekly_challenge_progress = int(clamp(int(d.get("weekly_challenge_progress", 0)), 0, 100000))
+	weekly_challenge_awarded = bool(d.get("weekly_challenge_awarded", false))
+	# Point 146: daily bonus chest.
+	last_daily_bonus_date = String(d.get("last_daily_bonus_date", ""))
+	daily_bonus_streak = int(clamp(int(d.get("daily_bonus_streak", 0)), 0, 10000))
+	# Point 147: drop-off funnel counters.
+	funnel_first_room_started = int(clamp(int(d.get("funnel_first_room_started", 0)), 0, 1000000))
+	funnel_first_room_cleared = int(clamp(int(d.get("funnel_first_room_cleared", 0)), 0, 1000000))
+	funnel_fails_before_first_clear = int(clamp(int(d.get("funnel_fails_before_first_clear", 0)), 0, 1000000))
+	funnel_coach_completed = bool(d.get("funnel_coach_completed", false))
+	var raw_mode_first_plays: Variant = d.get("funnel_mode_first_plays", {})
+	if typeof(raw_mode_first_plays) == TYPE_DICTIONARY:
+		funnel_mode_first_plays = {}
+		for k in raw_mode_first_plays.keys():
+			funnel_mode_first_plays[String(k)] = bool(raw_mode_first_plays[k])
+	else:
+		funnel_mode_first_plays = {}
+	# Point 148: newcomer menu simplification.
+	var raw_title_modes: Variant = d.get("title_modes_unlocked", {})
+	if typeof(raw_title_modes) == TYPE_DICTIONARY:
+		title_modes_unlocked = {}
+		for k in raw_title_modes.keys():
+			title_modes_unlocked[String(k)] = bool(raw_title_modes[k])
+	else:
+		title_modes_unlocked = {}
+	# Point 149: near-miss close-to-best.
+	near_miss_close_best_score = int(clamp(int(d.get("near_miss_close_best_score", 0)), 0, 1000000))
+	near_miss_close_shown = bool(d.get("near_miss_close_shown", false))
 
 func save_data() -> void:
 	var dir: DirAccess = DirAccess.open("user://")
@@ -531,6 +657,40 @@ func _to_json() -> String:
 		# Point 140: perf budget debug readout fields.
 		"ttf_ms": ttf_ms,
 		"room_gen_ms": room_gen_ms,
+		# Point 141: first-10-seconds guided room state.
+		"first_10s_hook_done": first_10s_hook_done,
+		"first_success_shown": first_success_shown,
+		# Point 142: three coach marks.
+		"coach_drag_seen": coach_drag_seen,
+		"coach_release_seen": coach_release_seen,
+		"coach_bounce_seen": coach_bounce_seen,
+		# Point 143: failure help.
+		"fails_same_room": fails_same_room,
+		"failure_tip_shown": failure_tip_shown,
+		"practice_ghost_available": practice_ghost_available,
+		# Point 144: first-session goal ladder.
+		"session_goal_clear_room1": session_goal_clear_room1,
+		"session_goal_2_bounce": session_goal_2_bounce,
+		"session_goal_10_coins": session_goal_10_coins,
+		"session_goal_try_daily_endless": session_goal_try_daily_endless,
+		# Point 145: weekly challenge card.
+		"weekly_challenge_goal": weekly_challenge_goal,
+		"weekly_challenge_progress": weekly_challenge_progress,
+		"weekly_challenge_awarded": weekly_challenge_awarded,
+		# Point 146: daily bonus chest.
+		"last_daily_bonus_date": last_daily_bonus_date,
+		"daily_bonus_streak": daily_bonus_streak,
+		# Point 147: drop-off funnel counters.
+		"funnel_first_room_started": funnel_first_room_started,
+		"funnel_first_room_cleared": funnel_first_room_cleared,
+		"funnel_fails_before_first_clear": funnel_fails_before_first_clear,
+		"funnel_coach_completed": funnel_coach_completed,
+		"funnel_mode_first_plays": funnel_mode_first_plays,
+		# Point 148: newcomer menu simplification.
+		"title_modes_unlocked": title_modes_unlocked,
+		# Point 149: near-miss close-to-best.
+		"near_miss_close_best_score": near_miss_close_best_score,
+		"near_miss_close_shown": near_miss_close_shown,
 		"version": version,
 	}
 	return JSON.stringify(d)
