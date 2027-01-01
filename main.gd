@@ -107,6 +107,27 @@ var _continue_used_this_run: bool = false
 # Point 201/202: near-best tease on the end screen.
 var _near_best_tease: bool = false
 
+# Point 232: play streak — consecutive days played (any mode), coin bonus day 2/3/7.
+var _play_streak_checked_today: bool = false
+# Point 235: personal-best ghost distance for endless (faint ghost arc/marker).
+var _pb_ghost_distance: float = 0.0
+# Point 239: ricochets this run (wall bounces), for the 100-ricochet badge.
+var _ricochets_run: int = 0
+# Point 239: combo x10 badge flag this run.
+var _combo_x10_achieved: bool = false
+# Point 239: 500m run badge flag this run.
+var _run_500m_achieved: bool = false
+# Point 240: next endless biome-shift distance (every 500 m).
+var _next_biome_shift: float = 500.0
+# Point 238: comeback shield granted this session (after 24h+ absence).
+var _comeback_shield_granted: bool = false
+# Point 236: weekly goals — 3 rotating goals with coin payout.
+var _weekly_goals: Array = []
+# Point 236: sub-meter distance accumulator for the weekly distance goal.
+var _weekly_distance_accum: float = 0.0
+# Point 233: scarf collection screen state.
+var _scarf_collection: bool = false
+
 # Point 89: deaths in the current room; after 3, an optional (never forced)
 # slow-mo aim assist is offered via the S key or the pause menu.
 var deaths_in_room: int = 0
@@ -447,6 +468,7 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	ui.exit_survey.connect(_on_exit_survey)
 	ui.continue_pressed.connect(_resume_continue)
 	ui.weekly_pressed.connect(_start_weekly_run)
+	ui.scarf_pressed.connect(_show_scarf_collection)
 	ui.motion_pressed.connect(_toggle_motion)
 	ui.high_contrast_pressed.connect(_toggle_high_contrast)
 	ui.haptics_pressed.connect(_toggle_haptics)
@@ -618,11 +640,21 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	state = GameState.PLAYING
 	_run_start_time = Time.get_ticks_msec() / 1000.0
 	_first_10s_hook_done = false
+	# Point 232: play streak — consecutive days played (any mode).
+	_check_play_streak()
+	# Point 238: comeback shield — returning after 24h+ grants one free shield.
+	_grant_comeback_shield()
+	# Point 236: weekly goals — rotate 3 goals per week, track progress.
+	_init_weekly_goals()
 	# Goals ladder: generate 3 starting goals.
 	_gen_goals()
 	_distance_run = 0.0
 	_run_path = []
 	_best_distance = save.best_distance  # persisted endless best (point 49)
+	_ricochets_run = 0                   # point 239: wall ricochets this run
+	_next_biome_shift = 500.0            # point 240: first endless biome shift at 500 m
+	_pb_ghost_distance = float(save.best_distance)  # point 235: endless ghost to beat this run
+	_weekly_distance_accum = 0.0         # point 236: sub-meter distance accumulator
 	_next_distance_banner = 100.0
 	# Point 104: reset combo meter for new run.
 	_combo_meter = 0.0
@@ -1267,6 +1299,12 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	impacts_total += 1
 	_check_goals()
 	flick_impacts += 1
+	# Point 239/236: a wall bounce is a ricochet — counts toward the 100-ricochet
+	# mastery badge and the weekly ricochets goal.
+	if other_kind == "wall":
+		save.ricochets_total += 1
+		_ricochets_run += 1
+		_update_weekly_goal("ricochets", 1)
 	best_flick_run = max(best_flick_run, flick_impacts)
 
 	var base: int = int(HAZARDS[other_kind]["score"] if HAZARDS.has(other_kind) else 20)
@@ -1398,6 +1436,7 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	coins_run += value
 	_session_coins += value        # point 102
+	_update_weekly_goal("coins", value)  # point 236: weekly coins goal
 		# Point 115: rare golden pickup — one super-bounce flick, gold-glow telegraphed.
 		if kind == "power_flick":
 			power_flick = 1
@@ -1678,6 +1717,194 @@ func _check_goals() -> void:
 		if all_done and _goals.size() > 0:
 			_gen_goals()
 
+# --- Point 232: play streak (consecutive days played, any mode) ---
+# Called once per run start. Increments streak if yesterday, resets if a gap.
+# Awards small coin bonus on day 2 / 3 / 7. Never punishes beyond reset.
+func _check_play_streak() -> void:
+	var today: String = NVConfig.daily_seed_string()
+	if _play_streak_checked_today or save.play_last_date == today:
+		return
+	_play_streak_checked_today = true
+	if save.play_last_date == "":
+		# First ever play.
+		save.play_streak = 1
+	elif save.play_last_date == NVConfig._yesterday_string():
+		save.play_streak += 1
+	else:
+		save.play_streak = 1
+	save.play_last_date = today
+	# Coin bonus on day 2 / 3 / 7.
+	var bonus: int = 0
+	match save.play_streak:
+		2: bonus = 25
+		3: bonus = 50
+		7: bonus = 100
+	if bonus > 0:
+		save.add_coins(bonus)
+		ui.push_toast("STREAK %d" % [save.play_streak], "+%d coins" % [bonus], NVConfig.COLORS.gold, "trophy")
+	save.save_data()
+
+# --- Point 238: comeback shield (returning after 24h+) ---
+# Grants one free shield at run start, shown via welcome-back banner. One per day.
+func _grant_comeback_shield() -> void:
+	var today: String = NVConfig.daily_seed_string()
+	if save.comeback_shield_date == today:
+		return
+	var yesterday: String = NVConfig._yesterday_string()
+	# 24h+ absence: last play was not today and not yesterday (or never).
+	if save.last_play_date == "" or save.last_play_date <= yesterday:
+		_comeback_shield_granted = true
+		_shield_active = true
+		var _now: float = Time.get_ticks_msec() / 1000.0
+		_shield_until = _now + 60.0
+		save.comeback_shield_date = today
+		save.save_data()
+		ui.push_toast("WELCOME BACK", "Free shield granted", NVConfig.COLORS.gold, "trophy")
+
+# --- Point 236: weekly goals (3 rotating goals, coin payout) ---
+func _init_weekly_goals() -> void:
+	var week: String = NVConfig.weekly_seed_string()
+	if save.weekly_goal_week == week and save.weekly_goals.size() > 0:
+		_weekly_goals = save.weekly_goals.duplicate()
+		return
+	# Generate 3 goals: distance, coins, ricochets.
+	var _goals: Array = [
+		{"id": "wg_distance", "kind": "distance", "target": 500, "progress": 0, "awarded": false, "coins": 100, "desc": "Reach 500 m in endless"},
+		{"id": "wg_coins", "kind": "coins", "target": 150, "progress": 0, "awarded": false, "coins": 75, "desc": "Collect 150 coins in a run"},
+		{"id": "wg_ricochets", "kind": "ricochets", "target": 25, "progress": 0, "awarded": false, "coins": 50, "desc": "25 wall ricochets in a run"},
+	]
+	# Shuffle for rotation variety.
+	_goals.shuffle()
+	# Keep only 3.
+	while _goals.size() > 3:
+		_goals.pop_back()
+	_weekly_goals = _goals
+	save.weekly_goal_week = week
+	save.weekly_goals = _weekly_goals.duplicate()
+	save.save_data()
+
+# Update progress on a weekly goal kind. Call from _process / impact handlers.
+func _update_weekly_goal(kind: String, amount: int) -> void:
+	for g in _weekly_goals:
+		if g.has("awarded") and g.awarded:
+			continue
+		if g.kind != kind:
+			continue
+		g.progress = min(int(g.target), int(g.progress) + amount)
+		if g.progress >= int(g.target) and not g.awarded:
+			_award_weekly_goal(g)
+		break
+
+func _award_weekly_goal(g: Dictionary) -> void:
+	g.awarded = true
+	var coins: int = int(g.has("coins") and g.coins or 50)
+	save.add_coins(coins)
+	ui.push_toast("WEEKLY GOAL", String(g.has("desc") and g.desc or ""), NVConfig.COLORS.violet, "trophy")
+	save.save_data()
+
+# --- Point 237: nearest unlock for end-screen tease ---
+# Returns the single nearest unlock across scarves, modifiers, and rooms.
+func _get_nearest_unlock() -> Dictionary:
+	var result: Dictionary = {"id": "", "kind": "scarf", "name": "", "cost": 0, "needed": 0, "progress": 0.0}
+	# 1. Next locked scarf by coin cost.
+	for _sid in NVConfig.SKIN_ORDER:
+		if not save.skins.has(_sid):
+			var _skin: Dictionary = NVConfig.get_skin(_sid)
+			var _cost: int = int(_skin.has("cost") and _skin["cost"] or 0)
+			var _needed: int = max(0, _cost - save.coins)
+			result = {"id": _sid, "kind": "scarf", "name": String(_skin.has("name") and _skin["name"] or _sid), "cost": _cost, "needed": _needed, "progress": clampf(1.0 - float(_needed) / float(max(1, _cost)), 0.0, 1.0)}
+			return result
+	# 2. Next meta upgrade not maxed.
+	for _mid in NVConfig.META_ORDER:
+		var _level: int = save.get_upgrade_level(_mid)
+		var _meta: Dictionary = NVConfig.get_meta(_mid)
+		if _level < _meta.max_level:
+			var _cost: int = save.upgrade_cost(_mid)
+			result = {"id": _mid, "kind": "modifier", "name": String(_meta.has("name") and _meta["name"] or _mid), "cost": _cost, "needed": max(0, _cost - save.coins), "progress": clampf(1.0 - float(max(0, _cost - save.coins)) / float(max(1, _cost)), 0.0, 1.0)}
+			return result
+	# 3. Next room not cleared.
+	for _r in range(1, NVConfig.SCORE.rooms + 1):
+		if _r > save.best_room:
+			result = {"id": str(_r), "kind": "room", "name": "ROOM %d" % [_r], "cost": 0, "needed": 0, "progress": 1.0}
+			return result
+	return result
+
+# --- Point 239: mastery badges ---
+func _check_badges() -> void:
+	# 100 ricochets.
+	if save.ricochets_total >= 100 and not save.badges.has("ricochet_100"):
+		save.badges["ricochet_100"] = true
+		_unlock("badge_ricochet_100")
+		ui.push_toast("BADGE: CENTURION", "100 ricochets", NVConfig.COLORS.gold, "trophy")
+	# First x10 combo.
+	if style_chain >= 10 and not save.badges.has("combo_10"):
+		save.badges["combo_10"] = true
+		_unlock("badge_combo_10")
+		ui.push_toast("BADGE: CHAIN MASTER", "Combo x10", NVConfig.COLORS.violet, "trophy")
+	# 500 m run (endless).
+	if _distance_run >= 500.0 and not save.badges.has("distance_500"):
+		save.badges["distance_500"] = true
+		_unlock("badge_distance_500")
+		ui.push_toast("BADGE: HALF KILO", "500 m run", NVConfig.COLORS.cyan, "trophy")
+	save.save_data()
+
+# --- Point 240: endless biome shift every 500 m ---
+func _update_biome_shift() -> void:
+	if not endless_mode:
+		return
+	if _distance_run >= _next_biome_shift:
+		_next_biome_shift += 500.0
+		# Cycle time-of-day band: dusk -> night -> dawn -> golden hour.
+		var _tod: float = _time_of_day
+		_tod = _tod + 0.25
+		if _tod > 0.95:
+			_tod = 0.0
+		_time_of_day = clampf(_tod, 0.0, 0.95)
+		_sunset_bands_dirty = true
+		ui.show_banner("BIOME SHIFT", NVConfig.COLORS.cyan, "New skyline ahead", 2.5)
+
+# --- Point 233: scarf collection page ---
+func _scarf_collection_data() -> Dictionary:
+	var skins: Array = []
+	for _sid in NVConfig.SKIN_ORDER:
+		var _skin: Dictionary = NVConfig.get_skin(_sid)
+		var _owned: bool = save.skins.has(_sid)
+		var _equipped: bool = _owned and save.equipped_skin == _sid
+		var _cost: int = int(_skin.has("cost") and _skin["cost"] or 0)
+		var _needed: int = max(0, _cost - save.coins)
+		var _progress: float = 1.0
+		if _cost > 0:
+			_progress = clampf(float(save.coins) / float(_cost), 0.0, 1.0)
+		# Unlock condition: coins (all scarves are coin-gated).
+		var _cond: String = "%d coins" % [_cost]
+		skins.append({
+			"id": _sid,
+			"name": String(_skin.has("name") and _skin["name"] or _sid),
+			"desc": String(_skin.has("desc") and _skin["desc"] or ""),
+			"cost": _cost,
+			"owned": _owned,
+			"equipped": _equipped,
+			"affordable": save.coins >= _cost,
+			"needed": _needed,
+			"progress": _progress,
+			"condition": _cond,
+			"body": String(_skin.has("body") and _skin["body"] or "#35E8FF"),
+			"scarf": String(_skin.has("scarf") and _skin["scarf"] or "#35E8FF"),
+			"accent": String(_skin.has("accent") and _skin["accent"] or "#FFFFFF"),
+		})
+	return {"skins": skins, "coins": save.coins, "equipped": save.equipped_skin}
+
+func _show_scarf_collection() -> void:
+	_scarf_collection = true
+	ui.show_scarf_collection(_scarf_collection_data())
+
+func _on_scarf_equip(skin_id: String) -> void:
+	if save.equip_skin(skin_id):
+		if ragdoll != null:
+			ragdoll.set_skin(NVConfig.get_skin(skin_id))
+		ui.push_toast("SKIN EQUIPPED", NVConfig.get_skin(skin_id).has("name") and String(NVConfig.get_skin(skin_id).name) or skin_id, NVConfig.COLORS.cyan, "trophy")
+		_show_scarf_collection()
+
 # Point 102: session goal ladder (1/3/5/10 min goals, toast + coin bonus).
 
 func _gen_session_goals() -> void:
@@ -1934,6 +2161,9 @@ func _end_run(victory: bool) -> void:
 		"next_unlock_id": _next_unlock_id,
 		"next_unlock_cost": _next_unlock_cost,
 		"next_unlock_needed": _next_unlock_needed,
+		# Point 237: single nearest unlock (scarf / modifier / room) for the
+		# end-screen tease — never a list.
+		"tease_unlock": _get_nearest_unlock(),
 	}
 	# Point 88: best-run celebration — banner + confetti (drawn by ui_layer).
 	if is_new_best:
@@ -1956,6 +2186,8 @@ func _end_run(victory: bool) -> void:
 		_combo_bank_value = 0
 		ui.set_bank_available(false)
 		ui.push_toast("BONUS LOST", "Kept half: +%dc" % [_kept], NVConfig.COLORS.red, "trophy")
+	# Point 239: mastery badges — check once per run end, toast each new badge.
+	_check_badges()
 	_update_hud()
 
 	# Point 165: remember this attempt's path for the faint ghost trail.
@@ -2126,12 +2358,16 @@ func _on_shop_unlock_skin(skin_id: String) -> void:
 		_unlock("wardrobe")
 		audio.play("click")
 		ui.update_shop(_shop_data())
+		if ui.get_screen() == "scarf":
+			ui.show_scarf_collection(_scarf_collection_data())
 
 func _on_shop_equip_skin(skin_id: String) -> void:
 	if save.equip_skin(skin_id):
-		ragdoll.set_skin(NVConfig.get_skin(skin_id))
+		ragdoll.set_skin(NVConfig.get_skin(skin_id))  # instant preview on the ragdoll
 		audio.play("click")
 		ui.update_shop(_shop_data())
+		if ui.get_screen() == "scarf":
+			ui.show_scarf_collection(_scarf_collection_data())
 
 func _shop_data() -> Dictionary:
 	var items: Array = []
@@ -2771,6 +3007,8 @@ func _title_data() -> Dictionary:
 		"last_comeback_award_day": save.last_comeback_award_day,
 		# Point 139: mode-card bests + play counts + NEW dot if unplayed today.
 		"mode_play_counts": save.mode_play_counts,
+		# Point 236: weekly goals — shown on the title card.
+		"weekly_goals": save.weekly_goals,
 		"mode_unplayed_today": save.mode_unplayed_today,
 	}
 
@@ -2892,6 +3130,8 @@ func _update_hud() -> void:
 	_hud_cache["streak"] = _room_streak
 	_hud_cache["distance"] = _distance_run
 	_hud_cache["best_distance"] = _best_distance
+	_hud_cache["pb_distance"] = _pb_ghost_distance
+	_hud_cache["pb_ahead"] = endless_mode and _pb_ghost_distance > 0.0 and _distance_run / 100.0 > _pb_ghost_distance
 	_hud_cache["endless"] = endless_mode
 	_hud_cache["style_pulse"] = _style_pulse_timer > 0.0
 	_hud_cache["slow_mo_offered"] = slow_mo_offered
@@ -3012,6 +3252,14 @@ func _process(delta: float) -> void:
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
+		# Point 236: weekly distance goal — accumulate whole meters.
+		_weekly_distance_accum += _s_speed * delta
+		while _weekly_distance_accum >= 1.0:
+			_weekly_distance_accum -= 1.0
+			_update_weekly_goal("distance", 1)
+		# Point 240: endless biome shift every 500 m.
+		if endless_mode:
+			_update_biome_shift()
 		# Ghost recording (points 46 + 165): trace flights for the best ghost and the
 		# previous-attempt trail, capped to keep memory lean.
 		_run_path.push_back(ragdoll.get_center())

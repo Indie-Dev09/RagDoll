@@ -260,6 +260,14 @@ static func daily_seed_string() -> String:
 static func today_string() -> String:
 	return daily_seed_string()
 
+# Point 232/238: yesterday's date string (system local), used by the play
+# streak and the comeback shield. Computed here (on NVConfig) so main.gd can
+# call it without reaching into save_data.gd internals.
+static func _yesterday_string() -> String:
+	var unix: int = int(Time.get_unix_time_from_system()) - 86400
+	var d: Dictionary = Time.get_datetime_dict_from_unix(unix)
+	return "%04d-%02d-%02d" % [d.year, d.month, d.day]
+
 # Point 124: weekly challenge — Monday-based week key and days until next reset.
 static func weekly_seed_string() -> String:
 	var unix: int = int(Time.get_unix_time_from_system())

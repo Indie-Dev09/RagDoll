@@ -197,6 +197,22 @@ var near_miss_close_shown: bool = false
 	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
 	var touch_sensitivity: float = 1.0
 
+# Point 232: general play streak — consecutive days playing any mode, coin bonus day 2/3/7.
+var play_streak: int = 0
+var play_last_date: String = ""
+
+# Point 239: mastery badges — stored badge ids, toast once each.
+var badges: Dictionary = {}
+# Point 239: total wall ricochets across all runs (for the 100-ricochet badge).
+var ricochets_total: int = 0
+
+# Point 238: comeback shield grant date — one free shield per day after 24h+ absence.
+var comeback_shield_date: String = ""
+
+# Point 236: weekly goals — 3 rotating goals with coin payout, progress saved.
+var weekly_goals: Array = []
+var weekly_goal_week: String = ""
+
 # Point 150: perf/size guard — no new assets (no new fields needed).
 
 func _init() -> void:
@@ -335,6 +351,18 @@ func _reset_defaults() -> void:
 	# Point 149: near-miss close-to-best.
 	near_miss_close_best_score = 0
 	near_miss_close_shown = false
+	# Point 232: general play streak.
+	play_streak = 0
+	play_last_date = ""
+	# Point 239: mastery badges.
+	badges = {}
+	# Point 239: total ricochets.
+	ricochets_total = 0
+	# Point 238: comeback shield date.
+	comeback_shield_date = ""
+	# Point 236: weekly goals.
+	weekly_goals = []
+	weekly_goal_week = ""
 	# Point 150: perf/size guard — no new assets (no new fields needed).
 	version = SAVE_VERSION
 
@@ -578,6 +606,36 @@ func _apply_dict(d: Dictionary) -> void:
 	# Point 149: near-miss close-to-best.
 	near_miss_close_best_score = int(clamp(int(d.get("near_miss_close_best_score", 0)), 0, 1000000))
 	near_miss_close_shown = bool(d.get("near_miss_close_shown", false))
+	# Point 232: general play streak.
+	play_streak = int(clamp(int(d.get("play_streak", 0)), 0, 10000))
+	play_last_date = String(d.get("play_last_date", ""))
+	# Point 239: mastery badges.
+	var raw_badges: Variant = d.get("badges", {})
+	if typeof(raw_badges) == TYPE_DICTIONARY:
+		badges = {}
+		for k in raw_badges.keys():
+			badges[String(k)] = bool(raw_badges[k])
+	else:
+		badges = {}
+	# Point 239: total ricochets.
+	ricochets_total = int(clamp(int(d.get("ricochets_total", 0)), 0, 1000000))
+	# Point 238: comeback shield date.
+	comeback_shield_date = String(d.get("comeback_shield_date", ""))
+	# Point 236: weekly goals.
+	var raw_wg: Variant = d.get("weekly_goals", [])
+	if typeof(raw_wg) == TYPE_ARRAY:
+		weekly_goals = []
+		for wg in raw_wg:
+			if typeof(wg) == TYPE_DICTIONARY:
+				weekly_goals.append({
+					"id": String(wg.get("id", "")),
+					"kind": String(wg.get("kind", "")),
+					"target": int(wg.get("target", 0)),
+					"progress": int(wg.get("progress", 0)),
+					"awarded": bool(wg.get("awarded", false)),
+					"coins": int(wg.get("coins", 0)),
+				})
+	weekly_goal_week = String(d.get("weekly_goal_week", ""))
 	# Point 162: perfect-room progress for the map gold star.
 	var raw_perfects: Variant = d.get("room_perfects", {})
 	if typeof(raw_perfects) == TYPE_DICTIONARY:
@@ -746,6 +804,18 @@ func _to_json() -> String:
 		# Point 149: near-miss close-to-best.
 		"near_miss_close_best_score": near_miss_close_best_score,
 		"near_miss_close_shown": near_miss_close_shown,
+		# Point 232: general play streak.
+		"play_streak": play_streak,
+		"play_last_date": play_last_date,
+		# Point 239: mastery badges.
+		"badges": badges,
+		# Point 239: total ricochets.
+		"ricochets_total": ricochets_total,
+		# Point 238: comeback shield date.
+		"comeback_shield_date": comeback_shield_date,
+		# Point 236: weekly goals.
+		"weekly_goals": weekly_goals,
+		"weekly_goal_week": weekly_goal_week,
 		# Point 162: perfect-room progress.
 		"room_perfects": room_perfects,
 		# Point 169: touch sensitivity setting.

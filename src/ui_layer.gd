@@ -36,6 +36,8 @@ signal hint_pressed()
 # Point 137: rewarded double-coins opt-in.
 signal double_coins_pressed()
 signal next_pressed()
+# Point 233: scarf collection page — opens the full scarf grid.
+signal scarf_pressed()
 # Point 122: continue card on title.
 signal continue_pressed()
 # Point 124: weekly challenge card on title.
@@ -214,6 +216,10 @@ var _choice_a: Dictionary = {}
 var _choice_b: Dictionary = {}
 # Shop data cache for frame-stable drawing.
 var _shop: Dictionary = {}
+# Point 233: scarf collection screen cache.
+var _scarf_skins: Array = []
+var _scarf_coins: int = 0
+var _scarf_equipped: String = ""
 
 # --- Screen lifecycle ---
 
@@ -255,6 +261,8 @@ func show_title(data: Dictionary = {}) -> void:
 	# Point 139: mode-card play counts + NEW dot if unplayed today.
 	_title_mode_play_counts = data.has("mode_play_counts") and data.mode_play_counts or {}
 	_title_mode_unplayed_today = data.has("mode_unplayed_today") and data.mode_unplayed_today or {}
+	# Point 236: weekly goals — shown on the title card.
+	_title_weekly_goals = data.has("weekly_goals") and data.weekly_goals or []
 	# Point 144: first-session goal completion.
 	_title_first_clear_done = data.has("session_goal_clear_room1") and data.session_goal_clear_room1
 	# Point 145: weekly challenge progress.
@@ -296,6 +304,8 @@ func show_title(data: Dictionary = {}) -> void:
 		add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""], weekly_pressed)
 	# Progress map (point 85).
 	add_btn(SAFE_LEFT, card_y + card_h + 8.0, 100.0, 44.0, "MAP", map_pressed)
+		# Point 233: scarf collection page.
+		add_btn(SAFE_LEFT, card_y + card_h + 58.0, 100.0, 40.0, "SCARVES", scarf_pressed)
 	# Point 122: continue card — one-tap resume of a quit run.
 	if _title_continue_room > 0:
 		add_btn(cx - 200.0, card_y + card_h + 8.0, 400.0, 44.0, "CONTINUE - ROOM %d" % [_title_continue_room], continue_pressed)
@@ -669,6 +679,44 @@ func hide_shop() -> void:
 	screen_name = "gameplay"
 	clear_btns()
 
+# Point 233: scarf collection page — grid of scarves; locked ones show the
+# unlock condition with a progress bar; one tap equips (unlocks if affordable).
+func show_scarf_collection(data: Dictionary = {}) -> void:
+	screen_name = "scarf"
+	clear_btns()
+	_scarf_skins = data.has("skins") and data.skins or []
+	_scarf_coins = int(data.has("coins") and data.coins or 0)
+	_scarf_equipped = String(data.has("equipped") and data.equipped or "")
+	var cx: float = CENTER_X
+	add_btn(cx - 60.0, 662.0, 120.0, 46.0, "BACK", title_pressed)
+	# One button per scarf: recorded for hit-testing, drawn by _draw_scarf.
+	var i: int = 0
+	var card_w: float = 200.0
+	var gap: float = 30.0
+	var count: int = max(1, _scarf_skins.size())
+	var total_w: float = card_w * float(count) + gap * float(count - 1)
+	var start_x: float = (1280.0 - total_w) * 0.5
+	while i < _scarf_skins.size():
+		var x: float = start_x + float(i) * (card_w + gap)
+		add_btn(x, 150.0, card_w, 220.0, "", Callable(self, "_on_scarf_tapped").bind(String(_scarf_skins[i].has("id") and _scarf_skins[i].id or "")))
+		var b: Dictionary = _btns[_btns.size() - 1]
+		b.scarf_item = true
+		i += 1
+
+func _on_scarf_tapped(skin_id: String) -> void:
+	var skin: Dictionary = {}
+	for s in _scarf_skins:
+		if String(s.has("id") and s.id or "") == skin_id:
+			skin = s
+			break
+	var owned: bool = skin.has("owned") and skin["owned"]
+	var equipped: bool = skin.has("equipped") and skin["equipped"]
+	var affordable: bool = skin.has("affordable") and skin["affordable"]
+	if owned and not equipped:
+		shop_equip_skin.emit(skin_id)
+	elif not owned and affordable:
+		shop_unlock_skin.emit(skin_id)
+
 func show_banner(text: String, color: Color = GOLD, sub: String = "", duration: float = 2.4) -> void:
 	_banner_text = text
 	_banner_sub = sub
@@ -827,6 +875,11 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 		if kc == KEY_ESCAPE or kc == KEY_RETURN:
 			modifier_chosen.emit("")
 			return
+	if screen_name == "scarf" and kc >= KEY_1 and kc <= KEY_5:
+		var idx: int = kc - KEY_1
+		if idx < _scarf_skins.size():
+			_on_scarf_tapped(String(_scarf_skins[idx].has("id") and _scarf_skins[idx].id or ""))
+		return
 	if kc >= KEY_1 and kc <= KEY_4:
 		var idx: int = kc - KEY_1
 		emit_signal("card_chosen", idx)
@@ -860,6 +913,8 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 		elif s == "shop":
 			emit_signal("shop_closed")
 		elif s == "map":
+			emit_signal("title_pressed")
+		elif s == "scarf":
 			emit_signal("title_pressed")
 	elif kc == KEY_P:
 		var s: String = screen_name
@@ -949,6 +1004,8 @@ func _draw() -> void:
 		_draw_pause(sz)
 	elif s == "shop":
 		_draw_shop(sz)
+	elif s == "scarf":
+		_draw_scarf(sz)
 	elif s == "map":
 		_draw_map(sz)
 	elif s == "modifier":
@@ -978,6 +1035,8 @@ func _draw_buttons() -> void:
 		if b.has("shop_item") and b.shop_item:
 			continue
 		if b.has("map_dot") and b.map_dot:
+			continue
+		if b.has("scarf_item") and b.scarf_item:
 			continue
 		var active: bool = b.on_press != null
 		var selected: bool = b.has("selected") and b.selected
@@ -1121,6 +1180,44 @@ draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
 			var s: int = int(entry.has("score") and entry["score"] or 0)
 			draw_text("%d.  %d" % [i + 1, s], TEXT, 20.0, Vector2(SAFE_RIGHT, 322.0 + float(i) * 20.0), right=true)
 			i += 1
+	# Point 236: weekly goal card — three rotating goals with coin payouts.
+	if _title_weekly_goals.size() > 0:
+		var _wx: float = SAFE_RIGHT - 300.0
+		var _wy: float = 410.0
+		draw_rect(Rect2(_wx - 10.0, _wy - 10.0, 300.0, 160.0), PANEL, true, 10.0)
+		draw_rect(Rect2(_wx - 10.0, _wy - 10.0, 300.0, 160.0), GOLD, false, 2.0)
+		draw_text("WEEKLY GOALS", GOLD, 20.0, Vector2(_wx + 140.0, _wy + 6.0), center=true)
+		var _wy2: float = _wy + 28.0
+		for g in _title_weekly_goals:
+			var awarded: bool = g.has("awarded") and g.awarded
+			var prog: int = int(g.has("progress") and g.progress or 0)
+			var tgt: int = int(g.has("target") and g.target or 1)
+			var pct: float = clampf(float(prog) / float(max(1, tgt)), 0.0, 1.0)
+			var wcoins: int = int(g.has("coins") and g.coins or 0)
+			var gcolor: Color = awarded and GOLD or TEXT
+			draw_text(String(g.has("desc") and g.desc or "Goal"), gcolor, 16.0, Vector2(_wx, _wy2))
+			draw_rect(Rect2(_wx, _wy2 + 16.0, 260.0, 5.0), SLATE)
+			draw_rect(Rect2(_wx, _wy2 + 16.0, 260.0 * pct, 5.0), gcolor)
+			var _wlabel: String = awarded and "DONE  +%dc" % [wcoins] or "%d/%d  +%dc" % [prog, tgt, wcoins]
+			draw_text(_wlabel, gcolor, 15.0, Vector2(_wx + 260.0, _wy2 + 14.0), right=true)
+			_wy2 += 44.0
+# Point 239: mastery badges — profile strip on the title.
+	var _badge_defs: Array = [
+		{"id": "ricochet_100", "label": "CENTURION", "sub": "100 ricochets"},
+		{"id": "combo_10", "label": "CHAIN MASTER", "sub": "combo x10"},
+		{"id": "distance_500", "label": "HALF KILO", "sub": "500 m run"},
+	]
+	var _bx: float = SAFE_RIGHT - 300.0
+	var _by: float = 600.0
+	draw_text("BADGES", DIM, 16.0, Vector2(_bx, _by))
+	var _by2: float = _by + 20.0
+	for bdef in _badge_defs:
+		var _bid: String = String(bdef.has("id") and bdef.id or "")
+		var _earned: bool = save.badges.has(_bid) and save.badges[_bid]
+		var _bcolor: Color = _earned and GOLD or Color(DIM.r, DIM.g, DIM.b, 0.5)
+		draw_text("%s — %s" % [String(bdef.has("label") and bdef.label or ""), String(bdef.has("sub") and bdef.sub or "")], _bcolor, 15.0, Vector2(_bx, _by2))
+		_by2 += 16.0
+
 	var yester_best: int = 0
 	if _title_daily_top5.size() > 0 and _title_daily_top5_date != "" and _title_daily_top5_date != _title_daily_key:
 		var first: Dictionary = _title_daily_top5[0]
@@ -1231,7 +1328,9 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	var endless: bool = _hud.has("endless") and _hud["endless"]
 	if endless:
 		var dist_m: int = int(floor(float(_hud.has("distance") and _hud["distance"] or 0.0) / 100.0))
-		draw_text("DIST  %dm" % [dist_m], GOLD, 20.0, Vector2(rx, cy + 168.0), right=true)
+		var pb_ahead: bool = _hud.has("pb_ahead") and _hud["pb_ahead"]
+		var dist_color: Color = pb_ahead and NVConfig.COLORS.cyan or Color(GOLD.r, GOLD.g, GOLD.b, 0.5)
+		draw_text("DIST  %dm%s" % [dist_m, pb_ahead and " GHOST" or ""], dist_color, 20.0, Vector2(rx, cy + 168.0), right=true)
 		var best_dist: int = _hud.has("best_distance") and int(_hud["best_distance"]) or 0
 		if best_dist > 0:
 			draw_text("BEST  %dm" % [best_dist], VIOLET, 20.0, Vector2(rx, cy + 192.0), right=true)
@@ -1416,10 +1515,18 @@ func _draw_gameover(sz: Vector2) -> void:
 		draw_text("PLAY AGAIN TO UNLOCK MORE SCARVES", DIM, 16.0, Vector2(cx, _nu_y), center=true)
 	draw_text("ROOMS  %d   TIME  %s" % [rooms, fmt("%0.1fs", time)], DIM, Vector2(cx, _nu_y + 64.0), center=true)
 
+	# Point 237: nearest-unlock tease — one item only; kind rotates (scarf / modifier / room).
+	var _tease: Dictionary = _last_over_data.has("tease_unlock") and _last_over_data["tease_unlock"] or {}
+	if _tease.has("id") and String(_tease.id) != "":
+		var _tkind: String = String(_tease.has("kind") and _tease.kind or "scarf").upper()
+		var _tname: String = String(_tease.has("name") and _tease.name or _tease.id)
+		var _tneed: int = int(_tease.has("needed") and _tease.needed or 0)
+		draw_text("NEXT UNLOCK: %s %s — %s" % [_tkind, _tname, _tneed > 0 and "%d coins" % [_tneed] or "ready"], GOLD, 17.0, Vector2(cx, _nu_y + 80.0), center=true)
+
 	if is_new_best:
 		var nb_pulse: float = 1.0 + 0.2 * sin(_celebrate_timer * 8.0)
 		var nb_size: float = 30.0 * nb_pulse
-		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, _nu_y + 92.0), center=true)
+		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, _nu_y + 108.0), center=true)
 	# Point 110: thanks after the exit survey is answered.
 	if _last_over_data.has("exit_survey") and _last_over_data.exit_survey != "":
 		draw_text("THANKS FOR THE FEEDBACK", GOLD, 16.0, Vector2(cx, 680.0), center=true)
@@ -1475,6 +1582,58 @@ func _draw_shop(sz: Vector2) -> void:
 		_draw_upgrade_row()
 	else:
 		_draw_skin_row()
+
+# Point 233: draw the scarf collection grid — preview, condition + progress bar.
+func _draw_scarf(sz: Vector2) -> void:
+	var cx: float = CENTER_X
+	draw_text("SCARF COLLECTION", TEXT, 40.0, Vector2(cx, 70.0), center=true)
+	draw_text("%d COINS" % [_scarf_coins], GOLD, 26.0, Vector2(cx, 110.0), center=true)
+	var i: int = 0
+	var card_w: float = 200.0
+	var gap: float = 30.0
+	var count: int = max(1, _scarf_skins.size())
+	var total_w: float = card_w * float(count) + gap * float(count - 1)
+	var start_x: float = (1280.0 - total_w) * 0.5
+	var cy: float = 150.0
+	while i < _scarf_skins.size():
+		var skin: Dictionary = _scarf_skins[i]
+		var x: float = start_x + float(i) * (card_w + gap)
+		var owned: bool = skin.has("owned") and skin["owned"]
+		var equipped: bool = skin.has("equipped") and skin["equipped"]
+		var affordable: bool = skin.has("affordable") and skin["affordable"]
+		var cost: int = int(skin.has("cost") and skin.cost or 0)
+		var name: String = String(skin.has("name") and skin.name or "Skin")
+		var desc: String = String(skin.has("desc") and skin.desc or "")
+		var progress: float = clampf(float(skin.has("progress") and skin.progress or 0.0), 0.0, 1.0)
+		var locked: bool = not owned
+		var rect: Rect2 = Rect2(x, cy, card_w, 210.0)
+		var c: Color = equipped and GOLD or (owned and CYAN or (affordable and CYAN or DIM))
+		draw_rect(rect, PANEL, true, 10.0)
+		draw_rect(rect, c, false, 2.0)
+		# Preview: head + body + scarf stream; locked skins are dim silhouettes.
+		var sx: float = x + card_w * 0.5
+		var sy: float = cy + 82.0
+		var bc: Color = locked and DIM or NVConfig.hex(String(skin.has("body") and skin.body or "#35E8FF"))
+		var sc: Color = locked and DIM or NVConfig.hex(String(skin.has("scarf") and skin.scarf or "#35E8FF"))
+		draw_circle(Vector2(sx, sy - 12.0), 10.0, bc)
+		draw_rect(Rect2(sx - 11.0, sy, 22.0, 16.0), bc, true, 3.0)
+		draw_line(Vector2(sx + 11.0, sy + 4.0), Vector2(sx + 26.0, sy - 8.0), sc, 6.0)
+		if locked:
+			draw_rect(Rect2(sx - 3.0, sy - 18.0, 12.0, 12.0), DIM, true, 2.0)
+			draw_circle(Vector2(sx + 4.0, sy - 20.0), 5.0, DIM)
+		draw_text(name, TEXT, 20.0, Vector2(sx, cy + 130.0), center=true)
+		if desc.length() > 26:
+			desc = desc.substr(0, 24) + "..."
+		draw_text(desc, DIM, 13.0, Vector2(sx, cy + 152.0), center=true)
+		var _cond: String = skin.has("condition") and String(skin.condition) or ""
+		draw_text(_cond, DIM, 15.0, Vector2(sx, cy + 174.0), center=true)
+		draw_rect(Rect2(x + 20.0, cy + 194.0, card_w - 40.0, 6.0), SLATE)
+		draw_rect(Rect2(x + 20.0, cy + 194.0, (card_w - 40.0) * progress, 6.0), c)
+		var state_text: String = equipped and "EQUIPPED" or (owned and "TAP TO EQUIP" or (affordable and "UNLOCK %d" % [cost] or "%d COINS" % [cost]))
+		draw_text(state_text, c, 16.0, Vector2(sx, cy + 204.0), center=true)
+		i += 1
+	draw_text("TAP TO EQUIP (INSTANT PREVIEW)  •  UNLOCK WITH COINS", DIM, 15.0, Vector2(cx, 640.0), center=true)
+
 
 func _draw_map(sz: Vector2) -> void:
 	var cx: float = CENTER_X
