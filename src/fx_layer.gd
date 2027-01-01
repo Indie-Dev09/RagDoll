@@ -41,6 +41,13 @@ const COLOR_INK: Color = Color(0.06, 0.06, 0.10, 1.0)   # #0F0F1A
 var _font: Font
 # Point 179: low-end perf guard — when set, particle spawn counts are halved.
 var _low_end: bool = false
+# Point 219: off-screen culling — camera rect (+200px margin) passed from main.gd;
+# particles outside it are not simulated or drawn.
+var _camera_rect: Rect2 = Rect2(0.0, 0.0, 1280.0, 720.0)
+
+# Point 219: set the camera rect (+ margin) for off-screen culling.
+func set_camera_rect(rect: Rect2) -> void:
+	_camera_rect = Rect2(rect.position - Vector2(200.0, 200.0), rect.size + Vector2(400.0, 400.0))
 
 # Pools. Insertion order = age order; the oldest entry is dropped at cap.
 var _particles: Array[Dictionary] = []
@@ -80,6 +87,10 @@ func clear() -> void:
 	_gloss_streaks.clear()
 	_flashes.clear()
 	queue_redraw()
+
+# Point 220: read-only pool size for the soak-test debug overlay (live particles).
+func get_live_count() -> int:
+	return _particles.size()
 
 func _push(pool: Array[Dictionary], entry: Dictionary, cap: int) -> void:
 	if pool.size() >= cap:
@@ -370,6 +381,10 @@ func screen_flash(color: Color, alpha: float = 0.2, life: float = 0.2) -> void:
 	_push(_flashes, entry, 1)
 	queue_redraw()
 
+# Point 219: true when a world position is outside the camera rect (+ margin).
+func _culled(pos: Vector2) -> bool:
+	return not _camera_rect.has_point(pos)
+
 func update(delta: float) -> void:
 	var alive: bool = false
 
@@ -380,6 +395,9 @@ func update(delta: float) -> void:
 		var t: float = p["age"] / p["life"]
 		if t >= 1.0:
 			_particles.remove_at(i)
+			continue
+		# Point 219: skip simulating off-screen particles (they still age out).
+		if _culled(p["pos"]):
 			continue
 		alive = true
 		var pos: Vector2 = p["pos"]
@@ -630,6 +648,9 @@ func _draw() -> void:
 
 	# 4. particles — fading dots
 	for pt in _particles:
+		# Point 219: skip drawing off-screen particles.
+		if _culled(pt["pos"]):
+			continue
 		t = pt["age"] / pt["life"]
 		c = pt["color"]
 		c.a = c.a * (1.0 - t)

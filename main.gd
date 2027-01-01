@@ -21,6 +21,17 @@ const SCORE: Dictionary = NVConfig.SCORE
 const PHYSICS: Dictionary = NVConfig.PHYSICS
 const CARD_ORDER: Array[String] = NVConfig.CARD_ORDER
 
+# Point 220: soak-test / memory-soak debug overlay (F3 toggles).
+# Stripped in release: set DEBUG_BUILD = false before exporting to portals.
+const DEBUG_BUILD := true
+# Point 220: overlay state (debug builds only).
+var _dbg_show: bool = false
+var _dbg_tick: float = 0.0
+var _dbg_fps: int = 0
+var _dbg_draw_calls: int = 0
+var _dbg_live_particles: int = 0
+var _dbg_static_mb: float = 0.0
+
 # --- Game state ---
 enum GameState { TITLE, PLAYING, DRAFT, PAUSED, OVER }
 var state: GameState = GameState.TITLE
@@ -2100,6 +2111,10 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 		KEY_B:
 			if state == GameState.PLAYING:
 				_on_bank_pressed()
+		# Point 220: F3 toggles the soak-test debug overlay (debug builds only).
+		KEY_F3:
+			if DEBUG_BUILD:
+				_dbg_show = not _dbg_show
 		# Enter / Space on title and game over are handled by ui_layer.
 
 func _toggle_mute() -> void:
@@ -2813,6 +2828,16 @@ func _process(delta: float) -> void:
 		_session_time += delta
 	_tick_session_goals()
 
+	# Point 220: soak-test debug stats — sampled once per second (debug builds only).
+	if DEBUG_BUILD:
+		_dbg_tick += delta
+		if _dbg_tick >= 1.0:
+			_dbg_tick = 0.0
+			_dbg_fps = int(Performance.get_monitor(Performance.TIME_FPS))
+			_dbg_static_mb = float(Performance.get_monitor(Performance.MEMORY_STATIC)) / 1048576.0
+			_dbg_draw_calls = VisualServer.get_draw_call_count() if VisualServer.has_method("get_draw_call_count") else -1
+			_dbg_live_particles = fx_layer.get_live_count() if fx_layer != null else 0
+
 	# Style chain decay.
 	if style_chain > 0:
 		style_timer += delta
@@ -2963,6 +2988,14 @@ func _process(delta: float) -> void:
 	# Smooth damp.
 	_camera_offset = _camera_offset.lerp(target_cam, delta * 6.0)
 	_camera_zoom = lerp(_camera_zoom, target_zoom, delta * 4.0)
+
+	# Point 219: pass the camera rect (+ margin) to culling layers so
+	# off-screen instances/particles are not drawn or simulated.
+	var _view_rect: Rect2 = Rect2(_camera_offset, get_viewport_rect().size)
+	if hazard_layer != null:
+		hazard_layer.set_camera_rect(_view_rect)
+	if fx_layer != null:
+		fx_layer.set_camera_rect(_view_rect)
 
 	# Cloud / bird animation time.
 	_cloud_time += delta
@@ -3340,6 +3373,27 @@ func _draw() -> void:
 				var gy: float = float(_draw_rng.randi_range(0, int(sz.y)))
 				var gw2: float = float(_draw_rng.randi_range(1, 3))
 				draw_rect(Rect2(gx, gy, gw2, gw2), Color(NVConfig.COLORS["ink"], grain_alpha))
+
+	# Point 220: soak-test debug overlay — F3 toggles, debug builds only.
+	if DEBUG_BUILD and _dbg_show:
+		var f: Font = ThemeDB.fallback_font
+		var dc: String = str(_dbg_draw_calls) if _dbg_draw_calls >= 0 else "n/a"
+		var lines: Array[String] = [
+			"SOAK DEBUG",
+			"FPS: %d" % [_dbg_fps],
+			"Draw calls: %s" % [dc],
+			"Live particles: %d" % [_dbg_live_particles],
+			"Static memory: %.1f MB" % [_dbg_static_mb],
+		]
+		var pad: float = 8.0
+		var line_h: float = 17.0
+		var w: float = 230.0
+		var h: float = pad * 2.0 + line_h * float(lines.size())
+		draw_rect(Rect2(pad, pad, w, h), Color(NVConfig.COLORS["ink"], 0.80))
+		var yy: float = pad + line_h * 0.45
+		for l in lines:
+			draw_string(f, Vector2(pad * 2.0, yy), l, NVConfig.COLORS["text"])
+			yy += line_h
 
 # Point 165: bounded ring buffer of per-room attempt paths (faint ghost trail).
 func _keep_ghost_last() -> void:

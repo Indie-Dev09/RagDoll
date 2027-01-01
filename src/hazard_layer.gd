@@ -57,6 +57,10 @@ const SUN_DIR: Vector2 = Vector2(1.0, -0.5).normalized()
 # Settable property: main.gd assigns the NVRagdoll so near-miss distance
 # checks can read the torso position.
 var ragdoll_ref: Node2D = null
+# Point 219: off-screen culling — camera rect (+200px margin) passed from main.gd;
+# instances and balls outside it are not drawn or simulated.
+var _camera_rect: Rect2 = Rect2(0.0, 0.0, 1280.0, 720.0)
+const CULL_MARGIN: float = 200.0
 
 # Spring compression state (point 58): compression 0..1 with overshoot decay,
 # triggered when the ragdoll lands on a spring. Synced with ragdoll squash.
@@ -153,6 +157,10 @@ func get_hazards() -> Array:
 
 func set_paused(paused: bool) -> void:
 	_paused = bool(paused)
+
+# Point 219: set the camera rect (+ margin) for off-screen culling.
+func set_camera_rect(rect: Rect2) -> void:
+	_camera_rect = Rect2(rect.position - Vector2(CULL_MARGIN, CULL_MARGIN), rect.size + Vector2(CULL_MARGIN * 2.0, CULL_MARGIN * 2.0))
 
 
 func time_scale(factor: float) -> void:
@@ -685,6 +693,10 @@ func _draw() -> void:
 		var kind: String = h.kind
 		var pos: Vector2 = h.pos
 		var size: Vector2 = h.size
+		# Point 219: cull instances outside the camera rect (+ margin).
+		var cull_rect: Rect2 = Rect2(pos - size * 0.5, size)
+		if not _camera_rect.intersects(cull_rect):
+			continue
 		_draw_instance(kind, pos, size, h, t)
 
 	# Live cannon balls.
@@ -694,8 +706,11 @@ func _draw() -> void:
 		var node: Node = b.node
 		if not is_instance_valid(node):
 			continue
-		draw_circle(node.global_position, BALL_RADIUS, NVConfig.COLORS["red"])
-		draw_circle(node.global_position, BALL_RADIUS * 0.5, NVConfig.COLORS["white"])
+		var bpos: Vector2 = node.global_position
+		if not _camera_rect.has_point(bpos):
+			continue
+		draw_circle(bpos, BALL_RADIUS, NVConfig.COLORS["red"])
+		draw_circle(bpos, BALL_RADIUS * 0.5, NVConfig.COLORS["white"])
 
 
 func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t: float) -> void:

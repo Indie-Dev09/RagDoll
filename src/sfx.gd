@@ -15,16 +15,41 @@ var _player_idx: int = 0
 var _last_play: Dictionary = {}
 var _streams: Dictionary = {}
 var _music_player: AudioStreamPlayer2D = null
+var _music_player_b: AudioStreamPlayer2D = null   # second player for crossfaded music loops
 var _music_stream: AudioStreamWAV = null
 var _music_playing: bool = false
 var _music_intensity: float = 0.5
 var _muted: bool = false
 var _wind_player: AudioStreamPlayer2D = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+# Point 215: crossfaded music loops (30-45s). State for the active crossfade.
+var _music_crossfade_t: float = 0.0
+var _music_crossfade_duration: float = 0.0
+var _music_crossfade_from: AudioStreamPlayer2D = null
+var _music_crossfade_to: AudioStreamPlayer2D = null
 
 func _ready() -> void:
 	_rng.randomize()
 	_make_pool()
+
+func _process(delta: float) -> void:
+	# Point 215: interpolate a music crossfade between the two loop players.
+	if _music_crossfade_duration > 0.0 and _music_crossfade_from != null and _music_crossfade_to != null:
+		_music_crossfade_t = min(_music_crossfade_t + delta, _music_crossfade_duration)
+		var t: float = _music_crossfade_t / max(_music_crossfade_duration, 0.001)
+		# Equal-power-ish linear crossfade: out fades to -60 dB, in fades to -14 dB.
+		var out_db: float = lerp(-14.0, -60.0, t)
+		var in_db: float = lerp(-60.0, -14.0, t)
+		_music_crossfade_from.volume_db = out_db
+		_music_crossfade_to.volume_db = in_db
+		if _music_crossfade_t >= _music_crossfade_duration:
+			_music_crossfade_from.stop()
+			_music_crossfade_from.volume_db = -14.0
+			_music_player = _music_crossfade_to
+			_music_crossfade_from = null
+			_music_crossfade_to = null
+			_music_crossfade_duration = 0.0
+			_music_crossfade_t = 0.0
 
 # Build the heavy audio buffers (streams + music) lazily after the title screen,
 # so startup memory stays low. Called from main.gd before the first run starts.
@@ -134,9 +159,31 @@ func set_music_playing(playing: bool) -> void:
 
 func set_music_intensity(intensity: float) -> void:
 	_music_intensity = clampf(float(intensity), 0.0, 1.0)
+	var base_db: float = -14.0 + _music_intensity * 6.0
 	if _music_player != null:
 		_music_player.pitch_scale = 1.0 + _music_intensity * 0.05
-		_music_player.volume_db = -14.0 + _music_intensity * 6.0
+		_music_player.volume_db = base_db
+	if _music_player_b != null:
+		_music_player_b.pitch_scale = 1.0 + _music_intensity * 0.05
+		_music_player_b.volume_db = base_db
+
+# Point 215: crossfade the music loop to a new stream over `duration` seconds.
+func crossfade_to(stream: AudioStreamWAV, duration: float = 1.5) -> void:
+	if _music_player_b == null:
+		return
+	if _music_crossfade_duration > 0.0:
+		# A crossfade is already in flight; retarget the destination player.
+		_music_player_b.stream = stream
+		_music_player_b.volume_db = -60.0
+		_music_player_b.play()
+		return
+	_music_player_b.stream = stream
+	_music_player_b.volume_db = -60.0
+	_music_player_b.play()
+	_music_crossfade_from = _music_player
+	_music_crossfade_to = _music_player_b
+	_music_crossfade_t = 0.0
+	_music_crossfade_duration = max(duration, 0.001)
 
 # Wind-rush ambience: breathe during flight, pitch and volume climb with speed.
 func wind_rush(active: bool, speed: float) -> void:
@@ -259,21 +306,31 @@ func _build_streams() -> void:
 		return (n * 0.30 + _sin(t, 90.0) * 0.06)
 	)
 
+# Point 215: music loop ~35 s with a chord progression (I–vi–IV–V), crossfaded
+# between two players so the loop never audibly restarts.
 func _build_music() -> void:
 	var rate: int = MUSIC_RATE
-	var duration: float = 8.0
+	var duration: float = 35.0
 	var n: int = int(rate * duration)
-	var notes: Array = [110.0, 138.6, 164.8, 196.0]
+	# Chord progression (root, third, fifth) cycled every ~8.75 s.
+	var chords: Array = [
+		[110.0, 138.6, 164.8],   # A2
+		[82.4, 123.5, 146.8],    # F2
+		[146.8, 185.0, 220.0],   # D3
+		[164.8, 207.7, 246.9],   # E3
+	]
+	var chord_count: float = float(chords.size())
 	# Pass 1: find peak without storing samples (avoids a large intermediate Variant Array).
 	var peak: float = 0.0
 	for i in range(n):
 		var t: float = float(i) / float(rate)
-		var bar: float = floor(t / 2.0)
-		var note: float = notes[int(bar) % notes.size()]
-		var drone: float = _sin(t, 55.0) * 0.25
-		var sub: float = _sin(t, 27.5) * 0.15
-		var arp: float = _sin(t, note) * 0.2 * _env(t % 2.0, 2.0, 1.0)
-		var v: float = (drone + sub + arp) * (0.5 + 0.5 * _sin(t * 0.5))
+		var bar: float = floor(t / 8.75)
+		var ci: int = int(bar) % chord_count
+		var c: Array = chords[ci]
+		var drone: float = (_sin(t, float(c[0])) * 0.2 + _sin(t, float(c[2])) * 0.15)
+		var sub: float = _sin(t, float(c[0]) * 0.5) * 0.1
+		var arp: float = (_sin(t, float(c[1])) * 0.15 + _sin(t, float(c[2])) * 0.15) * _env(t % 8.75, 8.75, 1.5)
+		var v: float = (drone + sub + arp) * (0.5 + 0.3 * _sin(t * 0.4))
 		peak = max(peak, abs(v))
 	var gain: float = 0.55 / peak if peak > 0.0 else 1.0
 	# Pass 2: encode directly to PackedByteArray (no raw/pcm Variant Arrays).
@@ -281,12 +338,13 @@ func _build_music() -> void:
 	pcm.resize(n * 2)
 	for i in range(n):
 		var t: float = float(i) / float(rate)
-		var bar: float = floor(t / 2.0)
-		var note: float = notes[int(bar) % notes.size()]
-		var drone: float = _sin(t, 55.0) * 0.25
-		var sub: float = _sin(t, 27.5) * 0.15
-		var arp: float = _sin(t, note) * 0.2 * _env(t % 2.0, 2.0, 1.0)
-		var v: float = (drone + sub + arp) * (0.5 + 0.5 * _sin(t * 0.5))
+		var bar: float = floor(t / 8.75)
+		var ci: int = int(bar) % chord_count
+		var c: Array = chords[ci]
+		var drone: float = (_sin(t, float(c[0])) * 0.2 + _sin(t, float(c[2])) * 0.15)
+		var sub: float = _sin(t, float(c[0]) * 0.5) * 0.1
+		var arp: float = (_sin(t, float(c[1])) * 0.15 + _sin(t, float(c[2])) * 0.15) * _env(t % 8.75, 8.75, 1.5)
+		var v: float = (drone + sub + arp) * (0.5 + 0.3 * _sin(t * 0.4))
 		var s: int
 		if peak > 0.0:
 			s = clampi(int(v * gain * 32767.0), -32768, 32767)
@@ -304,3 +362,8 @@ func _build_music() -> void:
 	_music_player.loop = true
 	_music_player.volume_db = -14.0
 	add_child(_music_player)
+	# Point 215: second player for crossfaded music loops.
+	_music_player_b = AudioStreamPlayer2D.new()
+	_music_player_b.loop = true
+	_music_player_b.volume_db = -60.0
+	add_child(_music_player_b)
