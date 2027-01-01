@@ -946,6 +946,24 @@ func _physics_process(delta: float) -> void:
 		_wind_until = maxf(_wind_until - delta, 0.0)
 		ragdoll.apply_wind(_wind_dir, 70.0 * delta)
 
+	# Point 196: aim polling at the fixed 60 Hz physics tick — read mouse
+	# state every physics frame instead of waiting for vsync-timed input
+	# events, so click-to-launch stays under 50 ms and aim never depends on
+	# event delivery. _try_launch() guards against double-fire with the
+	# event path in _input().
+	if state == GameState.PLAYING and not is_launched and not get_tree().paused:
+		var _pressed: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+		if _pressed:
+			drag_end = Input.get_mouse_position()
+			if not dragging:
+				dragging = true
+				drag_start = drag_end
+				pull_anchor = _current_anchor()
+				_touch_drag = false
+		elif dragging:
+			dragging = false
+			_try_launch()
+
 	# Point 200: idle cannon pulse + suggested ghost arc (once per idle aim).
 	if state == GameState.PLAYING and not is_launched and not dragging and ragdoll != null:
 		if _aim_idle_until == 0.0:

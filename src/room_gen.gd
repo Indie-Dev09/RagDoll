@@ -334,6 +334,13 @@ static func generate(seed_value: int, room_index: int) -> Dictionary:
 	var rng: RandomNumberGenerator = _rng(seed_value, room_index)
 	var archetype: String = ARCHETYPES[idx]
 
+	# Point 193: scripted first-30-seconds chain — hand-placed Rooms 1-2 so one
+	# good launch flows pad -> coin arc -> wall ricochet -> goal in under 8 s,
+	# then Room 2 repeats it tighter and faster. No hazards in either room
+	# (hazards start from minute two / room 3+); endless rooms keep the generated archetype.
+	if endless_level == 0 and room_index <= 2:
+		return _scripted_room(room_index)
+
 	var rest: Vector2 = REST_POSITIONS[idx]
 	var exit_pos: Vector2 = EXIT_POSITIONS[idx]
 	var slingshot: Vector2 = SLINGSHOT_POS if idx == 0 else rest
@@ -389,3 +396,64 @@ static func _apply_endless_scaling(hazards: Array, endless_level: int, rng: Rand
 		var p: Vector2 = Vector2(rng.randi_range(200, 1080), rng.randi_range(150, 550))
 		hazards.append(_hazard("saw", p, Vector2(28.0, 28.0), p - Vector2(50.0, 0.0), p + Vector2(50.0, 0.0), 2.0 * period_mult, rng.randf(), Vector2(1.0, 0.0), 0.0, 100.0 * speed_mult, {"rail": "horizontal"}))
 	return hazards
+
+
+# Point 193: scripted first-30-seconds opening rooms. Hand-placed so one good
+# launch flows pad -> coin arc -> wall ricochet -> goal in under 8 s; Room 2
+# repeats the same chain tighter and faster. No hazards in either room
+# (hazards begin from minute two / room 3+). Endless rooms are unaffected.
+static func _scripted_room(room_index: int) -> Dictionary:
+	if room_index == 1:
+		# Pad -> coin arc -> ceiling backboard ricochet -> goal. Near-max power
+		# up-right grazes the backboard near its apex, then drops into the exit.
+		var slingshot: Vector2 = Vector2(140.0, 560.0)
+		var rest: Vector2 = Vector2(200.0, 540.0)
+		var exit_pos: Vector2 = Vector2(660.0, 340.0)
+		var walls: Array[Rect2] = _base_walls()
+		walls.append(Rect2(500.0, 160.0, 160.0, 24.0))  # ricochet backboard above the goal
+		var pickups: Array = [
+			{"kind": "coin", "pos": Vector2(290.0, 470.0), "value": 1},
+			{"kind": "coin", "pos": Vector2(410.0, 400.0), "value": 1},
+			{"kind": "coin", "pos": Vector2(530.0, 340.0), "value": 1},
+			{"kind": "coin", "pos": Vector2(620.0, 290.0), "value": 1},
+		]
+		return {
+			"index": 1,
+			"archetype": "ramp",
+			"theme": 0,
+			"bounds": BOUNDS,
+			"slingshot": slingshot,
+			"rest": rest,
+			"exit": exit_pos,
+			"walls": walls,
+			"hazards": [],
+			"pickups": pickups,
+			"flicks": BASE_FLICKS[0],
+			"tag": ROOM_TAGS.get("ramp", {"name": "UNKNOWN", "color": "#8A93B8"}),
+		}
+	# Room 2: same chain, tighter arc, faster clear. Hit the backboard on the
+	# way up, ricochet straight down into the goal.
+	var rest: Vector2 = Vector2(220.0, 520.0)
+	var exit_pos: Vector2 = Vector2(563.0, 380.0)
+	var walls: Array[Rect2] = _base_walls()
+	walls.append(Rect2(420.0, 200.0, 160.0, 24.0))  # ricochet backboard above the goal
+	var pickups: Array = [
+		{"kind": "coin", "pos": Vector2(320.0, 460.0), "value": 1},
+		{"kind": "coin", "pos": Vector2(420.0, 400.0), "value": 1},
+		{"kind": "coin", "pos": Vector2(490.0, 350.0), "value": 1},
+		{"kind": "coin", "pos": Vector2(500.0, 240.0), "value": 1},
+	]
+	return {
+		"index": 2,
+		"archetype": "pinball",
+		"theme": 0,
+		"bounds": BOUNDS,
+		"slingshot": rest,
+		"rest": rest,
+		"exit": exit_pos,
+		"walls": walls,
+		"hazards": [],
+		"pickups": pickups,
+		"flicks": BASE_FLICKS[1],
+		"tag": ROOM_TAGS.get("pinball", {"name": "UNKNOWN", "color": "#8A93B8"}),
+	}
