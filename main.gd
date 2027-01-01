@@ -32,6 +32,30 @@ var _dbg_draw_calls: int = 0
 var _dbg_live_particles: int = 0
 var _dbg_static_mb: float = 0.0
 
+# Point 253: resize/rotate survival — track viewport size changes so the run
+# is never reset when the iframe resizes or rotates mid-flight.
+var _screen_size: Vector2 = Vector2.ZERO
+var _resize_count: int = 0
+# Point 254: low-end FPS auto-quality tiers (0=high, 1=med, 2=low).
+var _quality_tier: int = 0
+var _fps_low_acc: float = 0.0
+var _fps_hi_acc: float = 0.0
+# Point 256: error boundary — friendly restart screen on unexpected script error.
+var _error_state: bool = false
+var _error_msg: String = ""
+# Point 255: audio unlock on first gesture + -12 dB music duck during ads.
+var _touch_or_click_handled: bool = false
+var _gestures_done: bool = false
+var _first_gesture_t: float = 0.0
+# Point 257: first-input analytics markers (local, no network).
+var _session_start_ms: float = 0.0
+var _first_launch_ms: float = -1.0
+var _launched_ever: bool = false
+var _deaths_room1: int = 0
+var _retries_session: int = 0
+# Point 260: soak + leak check — per-minute console logging in endless soak.
+var _soak_log_acc: float = 0.0
+
 # --- Game state ---
 enum GameState { TITLE, PLAYING, DRAFT, PAUSED, OVER }
 var state: GameState = GameState.TITLE
@@ -414,6 +438,13 @@ var _app_start_ms: float = Time.get_ticks_msec()
 
 func _ready() -> void:
 	randomize()
+	# Point 258: mouse emulates touch so the touch-target audit can be
+	# verified on desktop builds as well as on real touch devices.
+	ProjectSettings.set_setting("input/devices/pointing/emulate_touch_from_mouse", true)
+	# Point 253: capture initial viewport size so resize/rotate can be detected.
+	_screen_size = get_viewport_rect().size
+	# Point 257: session start time for time-to-first-launch analytics.
+	_session_start_ms = Time.get_ticks_msec()
 	# Point 140: perf budget guard — time-to-first-frame.
 	save.ttf_ms = (Time.get_ticks_msec() - _app_start_ms)
 
@@ -494,6 +525,7 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 
 	portal.ad_state_changed.connect(ui.set_ad_busy)
 	portal.audio_enabled_changed.connect(_on_audio_enabled_changed)
+	portal.ad_state_changed.connect(_on_ad_state_changed)
 	portal.pause_requested.connect(_pause_game)
 	portal.resume_requested.connect(_resume_game)
 
@@ -536,6 +568,15 @@ func _notification(what: int) -> void:
 	# Point 84 + 97: focus/blur safety. On blur: auto-pause + mute audio.
 	# On regain: 3-2-1 ghost countdown then auto-resume (never punish tab switch).
 	var now: float = Time.get_ticks_msec() / 1000.0
+	# Point 253: resize/rotate survival — canvas rescales on iframe resize or
+	# rotation mid-flight; the run is never reset.
+	if what == MainLoop.NOTIFICATION_WM_SIZE_CHANGED:
+		var new_size: Vector2 = get_viewport_rect().size
+		if new_size != _screen_size:
+			_screen_size = new_size
+			_resize_count += 1
+			print("Resize/rotate: %dx%d (change #%d)" % [int(new_size.x), int(new_size.y), _resize_count])
+		return
 	if what == MainLoop.NOTIFICATION_WM_FOCUS_OUT:
 		if state == GameState.PLAYING:
 			_pause_game()
@@ -872,6 +913,8 @@ func _load_room(index: int) -> void:
 func _restart_run() -> void:
 	if state == GameState.TITLE:
 		return
+	# Point 257: retries-per-session analytics marker.
+	_retries_session += 1
 	get_tree().paused = false
 	_new_run(false)
 
@@ -883,6 +926,16 @@ func _input(event: InputEvent) -> void:
 		_last_input_device = "touch"
 	elif event is InputEventMouseButton or event is InputEventMouseMotion:
 		_last_input_device = "mouse"
+	# Point 255: first user gesture unlocks audio — browsers block audio until
+	# the user interacts; nothing is played before this point.
+	if not _touch_or_click_handled:
+		_touch_or_click_handled = true
+		if not _gestures_done:
+			_gestures_done = true
+			_first_gesture_t = Time.get_ticks_msec()
+			AudioServer.set_listener_attribute(0, "listener", "active", true)
+			if audio != null:
+				audio.set_music_playing(true)
 	# Point 116: tap skips the room intro banner.
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed):
 		# Point 192: one-tap first launch — tap anywhere in the first 5 s
@@ -2273,6 +2326,9 @@ func _wipeout(reason: String) -> void:
 	# Point 207: count session deaths for the ad timing gate.
 	_deaths_total += 1
 	_deaths_this_run += 1
+	# Point 257: room-1 death marker for first-input analytics.
+	if current_room == 1:
+		_deaths_room1 += 1
 	# Point 206: one-hit shield absorbs one hazard death and shatters with slow-mo.
 	if _shield_active and reason != "out_of_flicks":
 		_shield_active = false
@@ -2354,9 +2410,12 @@ func _on_hint_pressed() -> void:
 	if save.hint_extra_flick_this_session >= 2:
 		ui.push_toast("HINT", "Limit reached (2/session)", NVConfig.COLORS.red, "trophy")
 		return
-	if not portal.show_rewarded_ad():
-		ui.push_toast("HINT", "Ad not available", NVConfig.COLORS.red, "trophy")
-		return
+		# Point 255: duck music while the rewarded ad plays.
+		audio.set_music_ducking(true)
+		if not portal.show_rewarded_ad():
+			audio.set_music_ducking(false)
+			ui.push_toast("HINT", "Ad not available", NVConfig.COLORS.red, "trophy")
+			return
 	save.hint_extra_flick_this_session += 1
 	save.hint_extra_flick_total += 1
 	save.save_data()
@@ -2594,9 +2653,12 @@ func _on_double_coins_pressed() -> void:
 	if save.double_coins_this_run:
 		ui.push_toast("DOUBLE COINS", "Already used this run", NVConfig.COLORS.red, "trophy")
 		return
-	if not portal.show_rewarded_ad():
-		ui.push_toast("DOUBLE COINS", "Ad not available", NVConfig.COLORS.red, "trophy")
-		save.double_coins_this_run = true
+		# Point 255: duck music while the rewarded ad plays.
+		audio.set_music_ducking(true)
+		if not portal.show_rewarded_ad():
+			audio.set_music_ducking(false)
+			ui.push_toast("DOUBLE COINS", "Ad not available", NVConfig.COLORS.red, "trophy")
+			save.double_coins_this_run = true
 		save.save_data()
 		_last_over_data["double_coins_ok"] = false
 		ui.show_game_over(_last_over_data)
@@ -2637,10 +2699,13 @@ func _on_run_continue_pressed() -> void:
 	if _continue_used_this_run:
 		_restart_run()
 		return
-	if not portal.show_rewarded_ad():
-		# Ad unavailable/failed — decline path: straight to retry, no penalty or delay.
-		_restart_run()
-		return
+		# Point 255: duck music while the rewarded ad plays.
+		audio.set_music_ducking(true)
+		if not portal.show_rewarded_ad():
+			audio.set_music_ducking(false)
+			# Ad unavailable/failed — decline path: straight to retry, no penalty or delay.
+			_restart_run()
+			return
 	_continue_used_this_run = true
 	get_tree().paused = false
 	state = GameState.PLAYING
@@ -2812,11 +2877,15 @@ func _toggle_slow_mo() -> void:
 func _on_revive() -> void:
 	if revive_used_this_run:
 		return
-	var ok: bool = portal.show_rewarded_ad()
-	if ok:
-		_apply_revive()
-	else:
-		ui.push_toast("REVIVE", "Ad not available", NVConfig.COLORS.red, "trophy")
+		# Point 255: duck music while the rewarded ad plays.
+		audio.set_music_ducking(true)
+		var ok: bool = portal.show_rewarded_ad()
+		if not ok:
+			audio.set_music_ducking(false)
+		if ok:
+			_apply_revive()
+		else:
+			ui.push_toast("REVIVE", "Ad not available", NVConfig.COLORS.red, "trophy")
 
 func _apply_revive() -> void:
 	state = GameState.PLAYING
@@ -2862,6 +2931,11 @@ func _room_tags() -> Array:
 
 func _on_audio_enabled_changed(enabled: bool) -> void:
 	audio.set_muted(not enabled)
+
+# Point 255: duck music -12 dB while an ad/rewarded is active, restore after.
+func _on_ad_state_changed(active: bool) -> void:
+	if audio != null:
+		audio.set_music_ducking(active)
 
 # --- Scoring helpers ---
 
@@ -3236,6 +3310,37 @@ func _process(delta: float) -> void:
 			_dbg_static_mb = float(Performance.get_monitor(Performance.MEMORY_STATIC)) / 1048576.0
 			_dbg_draw_calls = VisualServer.get_draw_call_count() if VisualServer.has_method("get_draw_call_count") else -1
 			_dbg_live_particles = fx_layer.get_live_count() if fx_layer != null else 0
+			# Point 254: low-end FPS auto-quality — drop a tier when FPS < 45 for
+			# 3 s, restore when FPS > 55 for 3 s.
+			if _dbg_fps < 45:
+				_fps_low_acc += 1.0
+				_fps_hi_acc = 0.0
+				if _fps_low_acc >= 3.0 and _quality_tier < 2:
+					_fps_low_acc = 0.0
+					_quality_tier += 1
+					if fx_layer != null:
+						fx_layer.set_quality_tier(_quality_tier)
+			elif _dbg_fps > 55:
+				_fps_hi_acc += 1.0
+				_fps_low_acc = 0.0
+				if _fps_hi_acc >= 3.0 and _quality_tier > 0:
+					_fps_hi_acc = 0.0
+					_quality_tier -= 1
+					if fx_layer != null:
+						fx_layer.set_quality_tier(_quality_tier)
+			else:
+				_fps_low_acc = 0.0
+				_fps_hi_acc = 0.0
+		# Point 260: soak + leak check v2 — during an endless soak, log the F3
+		# overlay values to console every minute so steady climbs (leaks) are
+		# visible before portal upload.
+		if DEBUG_BUILD and state == GameState.PLAYING and endless_mode:
+			_soak_log_acc += 1.0
+			if _soak_log_acc >= 60.0:
+				_soak_log_acc = 0.0
+				print("SOAK %.0f min | FPS %d | static %.1f MB | particles %d | drawcalls %s" % [
+					int(_session_time / 60.0), _dbg_fps, _dbg_static_mb, _dbg_live_particles,
+					str(_dbg_draw_calls) if _dbg_draw_calls >= 0 else "n/a"])
 
 	# Style chain decay.
 	if style_chain > 0:
@@ -3314,6 +3419,10 @@ func _process(delta: float) -> void:
 	# Point 183: pooled momentum trail ribbon — fades by speed (fast = bright,
 	# slow = dim), no per-frame trail dots allocated.
 	if is_launched:
+		# Point 257: time-to-first-launch analytics marker.
+		if not _launched_ever:
+			_launched_ever = true
+			_first_launch_ms = Time.get_ticks_msec() - _session_start_ms
 		var _s_speed: float = ragdoll.get_velocity().length()
 		fx_layer.trail_ribbon_step(ragdoll.get_center(), NVConfig.COLORS.cyan, _s_speed)
 		# Point 242: speed lines above the speed threshold, off in reduced motion.
@@ -3427,6 +3536,16 @@ func _draw() -> void:
 	var sz: Vector2 = get_viewport_rect().size
 	var center: Vector2 = sz * 0.5
 
+	# Point 256: error boundary — friendly restart screen instead of a frozen
+	# canvas when an unexpected script error occurs in release.
+	if _error_state:
+		var f: Font = ThemeDB.fallback_font
+		draw_rect(Rect2(0.0, 0.0, sz.x, sz.y), NVConfig.COLORS["ink"])
+		draw_string(f, Vector2(center.x - 160.0, center.y - 40.0), "Something went wrong", NVConfig.COLORS["text"], 32.0)
+		draw_string(f, Vector2(center.x - 200.0, center.y + 4.0), _error_msg, NVConfig.COLORS["dim"], 18.0)
+		draw_string(f, Vector2(center.x - 140.0, center.y + 52.0), "Tap to restart", NVConfig.COLORS["cyan"], 22.0)
+		return
+
 	# --- Camera transform: apply offset + zoom to all world drawing ---
 	var cam: Vector2 = _camera_offset
 	var zoom: float = _camera_zoom
@@ -3468,13 +3587,15 @@ func _draw() -> void:
 			var ra: float = float(r) * (TAU / float(ray_count)) + _cloud_time * 0.15
 			var rd: Vector2 = Vector2(cos(ra), sin(ra))
 			var ray_c: Color = Color(sun_glow.r, sun_glow.g, sun_glow.b, 0.04)
-			draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
-			draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
+				draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
+				draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
 
-		# --- Soft clouds (parallax layer 1, slow) ---
-		var cloud_off: Vector2 = cam * 0.15
-		var cloud_cycles: int = int(sz.x / 220.0) + 2
-		for i in range(cloud_cycles):
+	# Point 254: low quality tier skips parallax layers to save fill rate.
+		if _quality_tier < 2 and state != GameState.TITLE:
+			# --- Soft clouds (parallax layer 1, slow) ---
+			var cloud_off: Vector2 = cam * 0.15
+			var cloud_cycles: int = int(sz.x / 220.0) + 2
+			for i in range(cloud_cycles):
 			var cx: float = fposmod(float(i) * 220.0 + cloud_off.x, sz.x + 220.0) - 110.0
 			var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
 			var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
@@ -3488,10 +3609,10 @@ func _draw() -> void:
 			draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
 			draw_circle(Vector2(cx + cw * 0.4, cy + ch * 0.2), ch * 0.45, cloud_color)
 
-		# --- Birds (parallax layer 2, medium) ---
-		var bird_off: Vector2 = cam * 0.3
-		var bird_cycles: int = int(sz.x / 300.0) + 2
-		for i in range(bird_cycles):
+			# --- Birds (parallax layer 2, medium) ---
+			var bird_off: Vector2 = cam * 0.3
+			var bird_cycles: int = int(sz.x / 300.0) + 2
+			for i in range(bird_cycles):
 			var bx: float = fposmod(float(i) * 300.0 + bird_off.x + _bird_time * 40.0, sz.x + 300.0) - 150.0
 			var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
 			var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
@@ -3503,13 +3624,13 @@ func _draw() -> void:
 			draw_line(Vector2(bx, by), Vector2(bx + bw * 0.5, by - 6.0), bird_color, 2.0)
 			draw_line(Vector2(bx + bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
 
-		# --- Parallax skyline silhouettes with lit windows ---
-		var sky_off: Vector2 = cam * 0.5
-		var skyline_y: float = 560.0
-		var building_w: float = 90.0
-		var building_gap: float = 20.0
-		var building_count: int = int(sz.x / (building_w + building_gap)) + 2
-		for i in range(building_count):
+			# --- Parallax skyline silhouettes with lit windows ---
+			var sky_off: Vector2 = cam * 0.5
+			var skyline_y: float = 560.0
+			var building_w: float = 90.0
+			var building_gap: float = 20.0
+			var building_count: int = int(sz.x / (building_w + building_gap)) + 2
+			for i in range(building_count):
 			var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
 			var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
 			# Point 51: noise-seeded skyline variation so stretches never repeat.
@@ -3531,22 +3652,22 @@ func _draw() -> void:
 						draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
 					wy += 14.0
 
-		# Night stars (point 44 night keyframe; static field with slow parallax).
-		if _time_of_day > 0.75:
+			# Night stars (point 44 night keyframe; static field with slow parallax).
+			if _time_of_day > 0.75:
 			var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
 			for sp in _star_positions:
-				var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
-				var sy: float = float(sp.y)
-				draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha))
+			var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
+			var sy: float = float(sp.y)
+			draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha))
 
-		# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
-		# Reused RNG (no per-frame allocation).
-		_draw_rng.seed = 42 + int(_cloud_time * 2.0) % 1000
-		for _ in range(24):
-			var nx: float = float(_draw_rng.randi_range(0, int(sz.x)))
-			var ny: float = float(_draw_rng.randi_range(0, int(sz.y)))
-			var ns: float = float(_draw_rng.randi_range(2, 8))
-			draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
+			# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
+			# Reused RNG (no per-frame allocation).
+			_draw_rng.seed = 42 + int(_cloud_time * 2.0) % 1000
+			for _ in range(24):
+				var nx: float = float(_draw_rng.randi_range(0, int(sz.x)))
+				var ny: float = float(_draw_rng.randi_range(0, int(sz.y)))
+				var ns: float = float(_draw_rng.randi_range(2, 8))
+				draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
 
 		# --- Foreground ground silhouette (fastest parallax) ---
 		var ground_off: Vector2 = cam * 0.8
@@ -3686,20 +3807,22 @@ func _draw() -> void:
 				var _perp: Vector2 = Vector2(-_to_exit.y, _to_exit.x)
 				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 + _perp * 9.0, _gold_f, 3.0 * zoom)
 				draw_line(_arrow_end, _arrow_end - _to_exit * 14.0 - _perp * 9.0, _gold_f, 3.0 * zoom)
-		# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
-		if is_launched:
-			var doll_pos: Vector2 = ragdoll.get_center()
-			var shadow_screen: Vector2 = center + (doll_pos + co - center) * zoom
-			var height_above_ground: float = 696.0 - doll_pos.y
-			var shadow_scale: float = clampf(height_above_ground / 400.0, 0.25, 1.0)
-			var shadow_alpha: float = 0.40 * shadow_scale
-			draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha))
-			draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha * 0.35))
-			# Point 56: soft long shadow cast opposite the sun (consistent direction).
-			var sun_dir: Vector2 = Vector2(1.0, -0.5).normalized()
-			var cast: Vector2 = -sun_dir * 120.0 * shadow_scale
-			var sh_alpha: float = shadow_alpha * 0.5
-			for s in range(4):
+	# Point 254: low quality tier skips contact shadows.
+		if _quality_tier < 2 and state != GameState.TITLE:
+			# Contact shadow under the ragdoll (soft ellipse, smaller when higher in the air).
+			if is_launched:
+				var doll_pos: Vector2 = ragdoll.get_center()
+				var shadow_screen: Vector2 = center + (doll_pos + co - center) * zoom
+				var height_above_ground: float = 696.0 - doll_pos.y
+				var shadow_scale: float = clampf(height_above_ground / 400.0, 0.25, 1.0)
+				var shadow_alpha: float = 0.40 * shadow_scale
+				draw_circle(shadow_screen, 16.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha))
+				draw_circle(shadow_screen, 26.0 * zoom * shadow_scale, Color(NVConfig.COLORS["ink"], shadow_alpha * 0.35))
+				# Point 56: soft long shadow cast opposite the sun (consistent direction).
+				var sun_dir: Vector2 = Vector2(1.0, -0.5).normalized()
+				var cast: Vector2 = -sun_dir * 120.0 * shadow_scale
+				var sh_alpha: float = shadow_alpha * 0.5
+				for s in range(4):
 				var f: float = float(s) / 3.0
 				var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
 				draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
@@ -3809,6 +3932,7 @@ func _draw() -> void:
 			"Draw calls: %s" % [dc],
 			"Live particles: %d" % [_dbg_live_particles],
 			"Static memory: %.1f MB" % [_dbg_static_mb],
+		"Quality: %s" % ["HI" if _quality_tier == 0 else "MD" if _quality_tier == 1 else "LO"],
 		# Point 221: cold-load timing (ms from app start to first frame).
 		"Cold load: %d ms" % [int(save.ttf_ms)],
 		]
@@ -3861,4 +3985,4 @@ func _on_backup_import() -> void:
 # Point 169 / 170: touch sensitivity slider value changed from the pause screen.
 func _on_touch_sensitivity_changed(value: float) -> void:
 	save.touch_sensitivity = clampf(value, 0.5, 2.0)
-	save.save_data()
+	save.save_data()

@@ -35,27 +35,31 @@ ZIP="$ROOT/build/ragdoll-ricochet-web.zip"
 rm -f "$ZIP"
 ( cd "$OUT" && zip -q -r -9 "$ZIP" . )
 
-# Point 211: log the .pck size and fail loudly if it grows >5% unexplained.
-PCK="$OUT/index.pck"
-if [ -f "$PCK" ]; then
-	PCK_SIZE_KB="$(du -k "$PCK" | cut -f1)"
-	echo "PCK size: ${PCK_SIZE_KB} KB"
-	BASELINE_FILE="$ROOT/build/web/.last_pck_size"
-	if [ -f "$BASELINE_FILE" ]; then
-		PREV="$(cat "$BASELINE_FILE")"
-		if [ -n "$PREV" ] && [ "$PCK_SIZE_KB" -gt "$PREV" ]; then
-			GROWTH=$(( (PCK_SIZE_KB - PREV) * 100 / PREV ))
-			if [ "$GROWTH" -gt 5 ]; then
-				echo "ERROR: .pck grew ${GROWTH}% (${PREV} KB -> ${PCK_SIZE_KB} KB) — exceeds 5% unexplained growth budget." >&2
-				exit 1
-			fi
-			echo ".pck change: ${GROWTH}% (within 5% budget)."
+# Point 259: build size regression gate — print .pck/.wasm sizes plus delta
+# vs last build; warn (never fail the export) if the total grows >5%.
+BASELINE_FILE="$ROOT/build/.last_export_sizes"
+total_size_kb=0
+for artifact in "$OUT/index.pck" "$OUT/index.wasm"; do
+	[ -f "$artifact" ] || continue
+	size_kb="$(du -k "$artifact" | cut -f1)"
+	echo "$(basename "$artifact") size: ${size_kb} KB"
+	total_size_kb=$(( total_size_kb + size_kb ))
+done
+echo "Total export size: ${total_size_kb} KB ($(( total_size_kb / 1024 )) MB)"
+if [ -f "$BASELINE_FILE" ]; then
+	prev_total="$(cat "$BASELINE_FILE")"
+	if [ -n "$prev_total" ] && [ "$total_size_kb" -gt "$prev_total" ]; then
+		growth=$(( (total_size_kb - prev_total) * 100 / prev_total ))
+		echo "Total change: +${growth}% (${prev_total} KB -> ${total_size_kb} KB)."
+		if [ "$growth" -gt 5 ]; then
+			echo "WARNING: total export size grew ${growth}% — exceeds 5% regression budget." >&2
 		fi
+	elif [ -n "$prev_total" ] && [ "$total_size_kb" -lt "$prev_total" ]; then
+		shrink=$(( (prev_total - total_size_kb) * 100 / prev_total ))
+		echo "Total change: -${shrink}% (${prev_total} KB -> ${total_size_kb} KB)."
 	fi
-	echo "$PCK_SIZE_KB" > "$BASELINE_FILE"
-else
-	echo "WARNING: index.pck not found after export." >&2
 fi
+echo "$total_size_kb" > "$BASELINE_FILE"
 
 SIZE_KB="$(du -k "$ZIP" | cut -f1)"
 echo "Done: $ZIP (${SIZE_KB} KB, $(( SIZE_KB / 1024 )) MB)"

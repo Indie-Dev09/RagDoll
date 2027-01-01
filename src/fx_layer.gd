@@ -41,6 +41,18 @@ const COLOR_INK: Color = Color(0.06, 0.06, 0.10, 1.0)   # #0F0F1A
 var _font: Font
 # Point 179: low-end perf guard — when set, particle spawn counts are halved.
 var _low_end: bool = false
+# Point 254: render quality tier (0=high, 1=med, 2=low). Dropped automatically
+# by main.gd when FPS stays under 45 for 3 s; each tier cuts particle counts.
+var _quality_tier: int = 0
+
+# Point 254: apply the quality tier to a spawn count — tier 1 halves, tier 2
+# quarters (never below 1).
+func _quality_count(count: int) -> int:
+	return max(1, count >> _quality_tier)
+
+# Point 254: set the render quality tier (0=high, 1=med, 2=low).
+func set_quality_tier(tier: int) -> void:
+	_quality_tier = clamp(int(tier), 0, 2)
 # Point 219: off-screen culling — camera rect (+200px margin) passed from main.gd;
 # particles outside it are not simulated or drawn.
 var _camera_rect: Rect2 = Rect2(0.0, 0.0, 1280.0, 720.0)
@@ -103,6 +115,7 @@ func set_low_end(low_end: bool) -> void:
 	_low_end = low_end
 
 func burst(pos: Vector2, color: Color, count: int = 12, speed: float = 180.0, life: float = 0.45, size: float = 3.0) -> void:
+	count = _quality_count(count)
 	if _low_end:
 		count = max(1, count / 2)
 	for _ in range(count):
@@ -123,6 +136,7 @@ func burst(pos: Vector2, color: Color, count: int = 12, speed: float = 180.0, li
 # Point 241: head-hit star burst — particles radiate in sharp star spikes on
 # hard hits to the head, so head impacts read clearly from body impacts.
 func star_burst(pos: Vector2, color: Color, count: int = 8, radius: float = 26.0, speed: float = 240.0, life: float = 0.35) -> void:
+	count = _quality_count(count)
 	if _low_end:
 		count = max(1, count / 2)
 	var spike: float = TAU / float(max(count, 1))
@@ -140,6 +154,7 @@ func star_burst(pos: Vector2, color: Color, count: int = 8, radius: float = 26.0
 		_push(_particles, entry, CAP_PARTICLES)
 
 func spark(pos: Vector2, color: Color, direction: Vector2, count: int = 6, speed: float = 240.0, life: float = 0.3) -> void:
+	count = _quality_count(count)
 	var dir: Vector2 = direction
 	if dir.length_squared() < 0.01:
 		dir = Vector2(1.0, 0.0)
@@ -270,6 +285,7 @@ func speed_lines(pos: Vector2, dir: Vector2, count: int = 8, length: float = 40.
 
 # Dust puff: muted particles that settle with gravity (landings, bounces).
 func dust_burst(pos: Vector2, color: Color = COLOR_SLATE, count: int = 10, speed: float = 110.0, life: float = 0.6) -> void:
+	count = _quality_count(count)
 	for _ in range(count):
 		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, 1.0))
 		if dir.length_squared() < 0.01:
@@ -289,6 +305,7 @@ func dust_burst(pos: Vector2, color: Color = COLOR_SLATE, count: int = 10, speed
 
 # Directional spark burst (hard impacts, springs, fan hits).
 func spark_burst(pos: Vector2, direction: Vector2, count: int = 8, speed: float = 320.0, life: float = 0.5, color: Color = COLOR_GOLD) -> void:
+	count = _quality_count(count)
 	var d: Vector2 = direction
 	if d.length_squared() < 0.01:
 		d = Vector2(1.0, 0.0)
@@ -309,6 +326,7 @@ func spark_burst(pos: Vector2, direction: Vector2, count: int = 8, speed: float 
 
 # Confetti burst: spinning rectangles with drift and gravity (room clears, chains).
 func confetti_burst(pos: Vector2, count: int = 16, speed: float = 260.0, life: float = 1.0, color: Color = COLOR_GOLD) -> void:
+	count = _quality_count(count)
 	for _ in range(count):
 		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, -0.3))
 		if dir.length_squared() < 0.01:
@@ -374,6 +392,7 @@ func gloss_streak(pos: Vector2, dir: Vector2, length: float = 28.0, color: Color
 
 # Ambient particles: slow drifting dust/pollen/fireflies, warm-lit, low count.
 func ambient(pos: Vector2, color: Color = COLOR_GOLD, count: int = 3, speed: float = 25.0, life: float = 2.5) -> void:
+	count = _quality_count(count)
 	for _ in range(count):
 		var dir: Vector2 = Vector2(rand_range(-1.0, 1.0), rand_range(-1.0, 1.0))
 		if dir.length_squared() < 0.01:

@@ -16,6 +16,16 @@ var _gameplay_active: bool = false
 var _audio_enabled: bool = true
 var _gdsignal_cb: Variant = null
 var _clipboard_text: String = ""
+# Point 251: bridge lifecycle audit — count each transition so main.gd can
+# verify gameplay_start/stop, ad open/close, pause/resume fire exactly once.
+var _gs_start_count: int = 0
+var _gs_stop_count: int = 0
+var _ad_open_count: int = 0
+var _ad_close_count: int = 0
+var _pause_count: int = 0
+var _resume_count: int = 0
+var _lifecycle_log: Array = []   # ring buffer of {t, event} strings
+const LIFECYCLE_LOG_MAX: int = 64
 
 func boot() -> void:
 	if _booted:
@@ -43,25 +53,56 @@ func _register_callbacks() -> void:
 	_gdsignal_cb = JavaScriptBridge.create_callback(_on_js_signal)
 	nvjs.onSignal = _gdsignal_cb
 
+# Point 251: record a lifecycle transition for the debug audit overlay.
+func _log_lifecycle(event: String) -> void:
+	var now: float = Time.get_ticks_msec() / 1000.0
+	_lifecycle_log.append({"t": now, "e": event})
+	while _lifecycle_log.size() > LIFECYCLE_LOG_MAX:
+		_lifecycle_log.pop_front()
+
+# Point 251: debug audit strings — drawn in main.gd's F3 overlay.
+func get_lifecycle_debug() -> Array[String]:
+	var out: Array[String] = []
+	out.append("gameplay_start x%d" % [_gs_start_count])
+	out.append("gameplay_stop  x%d" % [_gs_stop_count])
+	out.append("ad_open      x%d" % [_ad_open_count])
+	out.append("ad_close     x%d" % [_ad_close_count])
+	out.append("pause        x%d" % [_pause_count])
+	out.append("resume       x%d" % [_resume_count])
+	if _lifecycle_log.size() > 0:
+		out.append("")
+		out.append("last: %s" % [String(_lifecycle_log[_lifecycle_log.size() - 1].has("e") and _lifecycle_log[_lifecycle_log.size() - 1]["e"] or "")])
+	return out
+
 func notify_ready() -> void:
 	_call("notifyReady")
 
 func gameplay_start() -> void:
+	# Point 251: fire gameplay_start exactly once per session start.
+	if _gameplay_active:
+		return
 	_gameplay_active = true
+	_gs_start_count += 1
+	_log_lifecycle("gameplay_start")
 	_call("gameplayStart")
 
 func gameplay_stop() -> void:
 	if not _gameplay_active:
 		return
 	_gameplay_active = false
+	_gs_stop_count += 1
+	_log_lifecycle("gameplay_stop")
 	_call("gameplayStop")
 
 func show_interstitial() -> void:
+	# Point 251: ad open/close each fire exactly once per transition.
 	if _ad_busy:
 		return
 	if not _web:
 		return
 	_ad_busy = true
+	_ad_open_count += 1
+	_log_lifecycle("ad_open")
 	ad_state_changed.emit(true)
 	var ok: Variant = _eval("(window.NVJS && window.NVJS.showInterstitial) ? window.NVJS.showInterstitial() : 0")
 	if ok == null or int(ok) == 0:
@@ -122,6 +163,8 @@ func _finish_ad() -> void:
 	if not _ad_busy:
 		return
 	_ad_busy = false
+	_ad_close_count += 1
+	_log_lifecycle("ad_close")
 	ad_state_changed.emit(false)
 
 func _on_js_signal(args: Variant) -> void:
@@ -142,8 +185,12 @@ func _on_js_signal(args: Variant) -> void:
 		"ad_end":
 			_finish_ad()
 		"pause":
+			_pause_count += 1
+			_log_lifecycle("pause")
 			pause_requested.emit()
 		"resume":
+			_resume_count += 1
+			_log_lifecycle("resume")
 			resume_requested.emit()
 		"audio_on":
 			_audio_enabled = true

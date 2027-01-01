@@ -19,6 +19,8 @@ var _music_player_b: AudioStreamPlayer2D = null   # second player for crossfaded
 var _music_stream: AudioStreamWAV = null
 var _music_playing: bool = false
 var _music_intensity: float = 0.5
+# Point 255: -12 dB music duck applied while a portal/rewarded ad is active.
+var _music_duck_db: float = 0.0
 var _muted: bool = false
 var _wind_player: AudioStreamPlayer2D = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -159,12 +161,22 @@ func set_music_playing(playing: bool) -> void:
 
 func set_music_intensity(intensity: float) -> void:
 	_music_intensity = clampf(float(intensity), 0.0, 1.0)
-	var base_db: float = -14.0 + _music_intensity * 6.0
+	var base_db: float = -14.0 + _music_intensity * 6.0 + _music_duck_db
 	if _music_player != null:
 		_music_player.pitch_scale = 1.0 + _music_intensity * 0.05
 		_music_player.volume_db = base_db
 	if _music_player_b != null:
 		_music_player_b.pitch_scale = 1.0 + _music_intensity * 0.05
+		_music_player_b.volume_db = base_db
+
+# Point 255: duck music -12 dB while a portal/rewarded ad is active and
+# restore the normal level when it ends. Mute state is left untouched.
+func set_music_ducking(ducking: bool) -> void:
+	_music_duck_db = -12.0 if bool(ducking) else 0.0
+	var base_db: float = -14.0 + _music_intensity * 6.0 + _music_duck_db
+	if _music_player != null:
+		_music_player.volume_db = base_db
+	if _music_player_b != null:
 		_music_player_b.volume_db = base_db
 
 # Point 215: crossfade the music loop to a new stream over `duration` seconds.

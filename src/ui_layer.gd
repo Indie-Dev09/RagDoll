@@ -304,12 +304,12 @@ func show_title(data: Dictionary = {}) -> void:
 		add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS %d%s" % [_endless_count, _endless_new and " NEW" or ""], endless_pressed)
 		add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""], daily_pressed)
 		# Point 189: copy daily seed share text to the clipboard.
-		add_btn(start_x + (card_w + gap) * 2.0 + card_w - 52.0, card_y + 12.0, 48.0, 40.0, "COPY", daily_seed_pressed)
+		add_btn(start_x + (card_w + gap) * 2.0 + card_w - 52.0, card_y + 12.0, 48.0, 44.0, "COPY", daily_seed_pressed)
 		add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""], weekly_pressed)
 	# Progress map (point 85).
 	add_btn(SAFE_LEFT, card_y + card_h + 8.0, 100.0, 44.0, "MAP", map_pressed)
 		# Point 233: scarf collection page.
-		add_btn(SAFE_LEFT, card_y + card_h + 58.0, 100.0, 40.0, "SCARVES", scarf_pressed)
+		add_btn(SAFE_LEFT, card_y + card_h + 58.0, 100.0, 44.0, "SCARVES", scarf_pressed)
 	# Point 122: continue card — one-tap resume of a quit run.
 	if _title_continue_room > 0:
 		add_btn(cx - 200.0, card_y + card_h + 8.0, 400.0, 44.0, "CONTINUE - ROOM %d" % [_title_continue_room], continue_pressed)
@@ -574,15 +574,15 @@ func show_pause(data: Dictionary = {}) -> void:
 	# Point 169: touch sensitivity slider row.
 	var sens_row: float = row2 + 76.0
 	_sens_track = Rect2(cx - 200.0, sens_row, 400.0, 10.0)
-	add_btn(cx - 260.0, sens_row - 8.0, 120.0, 26.0, "SENSITIVITY", _noop)
-	add_btn(cx + 140.0, sens_row - 8.0, 120.0, 26.0, "%d%%" % [int(_sens * 100.0)], _noop)
+	add_btn(cx - 260.0, sens_row - 8.0, 120.0, 44.0, "SENSITIVITY", _noop)
+	add_btn(cx + 140.0, sens_row - 8.0, 120.0, 44.0, "%d%%" % [int(_sens * 100.0)], _noop)
 	# Point 178: tutorial skip / replay — toggles save.tutorial_seen.
-	add_btn(cx + 270.0, sens_row - 8.0, 140.0, 26.0, save.tutorial_seen and "TUTORIAL: OFF" or "TUTORIAL: ON", Callable(self, "_toggle_tutorial"))
+	add_btn(cx + 270.0, sens_row - 8.0, 140.0, 44.0, save.tutorial_seen and "TUTORIAL: OFF" or "TUTORIAL: ON", Callable(self, "_toggle_tutorial"))
 	# Point 250: screen shake slider row (0-100%).
 	var shake_row: float = sens_row + 40.0
 	_shake_track = Rect2(cx - 200.0, shake_row, 400.0, 10.0)
-	add_btn(cx - 260.0, shake_row - 8.0, 120.0, 26.0, "SCREEN SHAKE", _noop)
-	add_btn(cx + 140.0, shake_row - 8.0, 120.0, 26.0, "%d%%" % [int(_shake_level)], _noop)
+	add_btn(cx - 260.0, shake_row - 8.0, 120.0, 44.0, "SCREEN SHAKE", _noop)
+	add_btn(cx + 140.0, shake_row - 8.0, 120.0, 44.0, "%d%%" % [int(_shake_level)], _noop)
 	# Point 170: backup export / import via clipboard code string.
 	add_btn(cx - 130.0, sens_row + 40.0, 260.0, 52.0, "EXPORT SAVE", Callable(self, "emit_signal").bind("backup_export_pressed"))
 	add_btn(cx - 130.0, sens_row + 104.0, 260.0, 52.0, "IMPORT SAVE", Callable(self, "emit_signal").bind("backup_import_pressed"))
