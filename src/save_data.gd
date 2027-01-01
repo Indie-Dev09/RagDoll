@@ -70,6 +70,10 @@ var room_best_scores: Dictionary = {}
 # Point 120: comeback reward — last play date for next-day detection.
 var last_play_date: String = ""
 
+# Point 191/197.
+var first_launch_done: bool = false
+var start_mode: String = "rooms"   # "rooms" | "endless" — last played mode
+
 # Point 121: first-minute funnel counters (local only, no network SDK).
 var funnel_start: int = 0
 var funnel_first_flick: int = 0
@@ -241,6 +245,9 @@ func _reset_defaults() -> void:
 	best_streak = 0
 	room_best_scores = {}
 	last_play_date = ""
+	# Point 191/197.
+	first_launch_done = false
+	start_mode = "rooms"
 	# Point 121: first-minute funnel counters.
 	funnel_start = 0
 	funnel_first_flick = 0
@@ -433,6 +440,9 @@ func _apply_dict(d: Dictionary) -> void:
 	else:
 		room_best_scores = {}
 	last_play_date = String(d.get("last_play_date", ""))
+	# Point 191/197.
+	first_launch_done = bool(d.get("first_launch_done", false))
+	start_mode = String(d.get("start_mode", "rooms"))
 	# Point 121: first-minute funnel counters.
 	funnel_start = int(clamp(int(d.get("funnel_start", 0)), 0, 1000000))
 	funnel_first_flick = int(clamp(int(d.get("funnel_first_flick", 0)), 0, 1000000))
@@ -646,6 +656,9 @@ func _to_json() -> String:
 		"best_streak": best_streak,
 		"room_best_scores": room_best_scores,
 		"last_play_date": last_play_date,
+		# Point 191/197.
+		"first_launch_done": first_launch_done,
+		"start_mode": start_mode,
 		# Point 121: first-minute funnel counters.
 		"funnel_start": funnel_start,
 		"funnel_first_flick": funnel_first_flick,

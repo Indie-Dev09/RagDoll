@@ -180,7 +180,7 @@ var _revive_left: float = 0.0
 var _combo_milestones_paid: Dictionary = {5: false, 10: false, 20: false}
 # Point 170: clipboard backup import in flight.
 var _import_awaiting: bool = false
-# True while the current drag came from the screen (touch).
+# true while the current drag came from the screen (touch).
 var _touch_drag: bool = false
 
 # Point 90: build version shown on the title screen.
@@ -255,6 +255,24 @@ var _buffered_restart: bool = false
 var _coyote_until: float = 0.0        # grace after settling to still re-aim / nudge
 var _run_start_time: float = 0.0      # first-10-seconds hook clock
 var _first_10s_hook_done: bool = false
+# Point 191: mid-action first launch — skip title, go straight to Room 1.
+var _mid_action_launch: bool = false
+# Point 192: one-tap first launch — preset sweet angle, armed for the first 5 s.
+var _one_tap_armed: bool = false
+var _one_tap_until: float = 0.0
+# Point 194: oversized first targets (rooms 1-3), normal from Room 4.
+var _target_scale_mult: float = 1.0
+# Point 195: aim sensitivity curve + deadzone + release smoothing.
+var _drag_curve_t: float = 0.0
+var _drag_last_dist: float = 0.0
+# Point 198: fail-forward — first 60 s respawn at last pad, combo kept half.
+var _fail_forward_until: float = 0.0
+var _checkpoint_pos: Vector2 = Vector2.ZERO
+# Point 200: idle cannon pulse + suggested ghost arc.
+var _aim_idle_until: float = 0.0
+var _ghost_arc_dir: Vector2 = Vector2.ZERO
+var _ghost_arc_power: float = 0.0
+var _ghost_arc_shown: bool = false
 # Point 182: cached sunset gradient bands — rebuilt once per time-of-day keyframe
 # and drawn without per-frame Color construction or array allocation.
 var _sunset_bands: PackedColorArray = PackedColorArray()
@@ -335,7 +353,7 @@ func _ready() -> void:
 	ui.retry_pressed.connect(_restart_run)
 	ui.title_pressed.connect(_goto_title)
 	ui.card_chosen.connect(_on_card_chosen)
-	ui.next_pressed.connect(_on_next_pressed)
+	ui.next_pressed.connect(_on_next_pressed)
 ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	ui.reroll_pressed.connect(_reroll_draft)
 	ui.shop_buy.connect(_on_shop_buy)
@@ -396,7 +414,19 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 		_grass_positions.append({"x": _gx, "h": _gh, "edge": _edge})
 	_draw_rng.randomize()
 
-	ui.show_title(_title_data())
+	# Point 191: mid-action first launch — skip the title tap on the very first
+	# play, open Room 1 with the cannon loaded and go straight into the run.
+	if not save.first_launch_done:
+		save.first_launch_done = true
+		save.start_mode = "rooms"
+		save.save_data()
+		# Point 192: arm the one-tap preset launch for the first 5 s.
+		var _now_rl: float = Time.get_ticks_msec() / 1000.0
+		_one_tap_armed = true
+		_one_tap_until = _now_rl + 5.0
+		_start_run()
+	else:
+		ui.show_title(_title_data())
 	portal.notify_ready()
 
 func _notification(what: int) -> void:
@@ -525,10 +555,18 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	else:
 		_room1_start_time = 0.0
 		_room1_hint_shown = false
+		# Point 198: fail-forward window — first 60 s of the session.
+		var _now: float = Time.get_ticks_msec() / 1000.0
+		_fail_forward_until = _now + 60.0
+		_checkpoint_pos = Vector2.ZERO
+		# Point 200: idle cannon pulse starts counting once aiming begins.
+		_aim_idle_until = 0.0
+		_ghost_arc_shown = false
 
 func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	# Point 122: a fresh run never resumes a quit run.
 	_clear_continue()
+	save.start_mode = "rooms"
 	_begin_run(daily_run, weekly_run)
 	# Point 102: fresh session goal ladder for this run.
 	_session_time = 0.0
@@ -562,8 +600,16 @@ func _start_run_at(room: int) -> void:
 	portal.gameplay_start()
 	audio.set_music_playing(true)
 
+# Point 197: returning-player fast lane — resume furthest room / endless, one tap,
+# remembers last mode, no tutorial replay after first clear.
 func _start_run() -> void:
 	if state == GameState.PLAYING:
+		return
+	if save.first_launch_done and save.start_mode == "endless" and save.endless_unlocked:
+		_start_endless_run()
+		return
+	if save.first_launch_done and save.best_room >= 2:
+		_start_run_at(clamp(save.best_room, 1, ROOMS_TOTAL))
 		return
 	_new_run(false)
 
@@ -587,11 +633,14 @@ func _start_endless_run() -> void:
 	endless_mode = true
 	endless_level = 1
 	_new_run(false)
+	save.start_mode = "endless"   # point 197: remembers last mode
 
 func _load_room(index: int) -> void:
 	# Point 140: perf budget guard — time room generation.
 	var _gen_start: float = Time.get_ticks_msec() / 1000.0
 	current_room = index
+	# Point 194: oversized targets for rooms 1-3, normal from Room 4.
+	_target_scale_mult = 1.5 if current_room <= 3 else 1.0
 	var seed_value: int = daily_key.hash() if daily else run_seed
 	var room: Dictionary = NVRoomGen.generate(seed_value, index)
 	var _gen_ms: float = (Time.get_ticks_msec() / 1000.0 - _gen_start) * 1000.0
@@ -619,6 +668,8 @@ func _load_room(index: int) -> void:
 	_time_of_day = clampf(tod, 0.0, 0.95)
 
 	last_rest_pos = room.rest
+	# Point 198: fail-forward checkpoint — respawn here on first-minute deaths.
+	_checkpoint_pos = room.rest
 	_room_exit = room["exit"] if room.has("exit") else Vector2(1080.0, 100.0)
 	ragdoll.place(room.rest)
 	ragdoll.set_physics(_physics_cfg())
@@ -675,6 +726,11 @@ func _restart_run() -> void:
 func _input(event: InputEvent) -> void:
 	# Point 116: tap skips the room intro banner.
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed):
+		# Point 192: one-tap first launch — tap anywhere in the first 5 s
+		# without dragging fires a preset sweet angle at 80% power.
+		if _one_tap_armed and Time.get_ticks_msec() / 1000.0 < _one_tap_until and state == GameState.PLAYING and not is_launched and current_room == 1 and flicks_used_room == 0:
+			_do_one_tap_launch()
+			return
 		if ui != null and ui.get_banner_active():
 			ui.dismiss_banner()
 			return
@@ -708,15 +764,54 @@ func _current_anchor() -> Vector2:
 		return _room_slingshot   # first flick of the room: anchored at the slingshot
 	return ragdoll.get_center()  # later flicks: anchored at the doll
 
+# Point 192: one-tap first launch — preset sweet angle at 80% power.
+func _do_one_tap_launch() -> void:
+	_one_tap_armed = false
+	var dir: Vector2 = (_room_exit - _room_slingshot)
+	if dir.length() > 0.0:
+		dir = dir.normalized()
+	if dir.y > -0.3:
+		dir = Vector2(dir.x, -0.6).normalized()
+	var power: float = 0.8 * PHYSICS.max_launch * launch_power_mult
+	var velocity: Vector2 = (dir * power).clamped(PHYSICS.max_launch)
+	ragdoll.launch(velocity)
+	is_launched = true
+	settled = false
+	settle_timer = 0.0
+	flight_timer = 0.0
+	flick_impacts = 0
+	flicks_left -= 1
+	flicks_used_room += 1
+	audio.play("launch")
+	_update_hud()
+	# Point 199: floating +1 popup at first success.
+	_push_score_popup(ragdoll.get_center(), 1, NVConfig.COLORS.gold, "+1")
+
+# Point 199: floating +1 / value popup at pickup (coin, gem, combo).
+func _push_score_popup(pos: Vector2, value: int, color: Color, label: String = "") -> void:
+	if fx_layer != null:
+		fx_layer.damage_number(pos, value, color, true, label=label)
+
 func _try_launch() -> void:
 	if not dragging:
 		return
 	dragging = false
 	var pull: Vector2 = drag_start - drag_end
 	var dist: float = pull.length()
+	# Point 195: 8 px deadzone — tiny pulls never launch.
+	if dist < 8.0:
+		_update_hud()
+		return                          # cancelled, no flick spent
 	# Point 169: touch pulls are scaled by the saved sensitivity setting.
 	if _touch_drag:
 		dist = dist * save.touch_sensitivity
+	# Point 195: aim sensitivity curve — fine first 40 %, fast power after.
+	var t: float = clamp(dist / PHYSICS.max_pull, 0.0, 1.0)
+	var curved: float = t * t
+	dist = curved * PHYSICS.max_pull
+	# Release-velocity smoothing: blend with last frame to kill jitter.
+	dist = lerp(dist, _drag_last_dist, 0.4)
+	_drag_last_dist = dist
 	if dist < PHYSICS.min_pull:
 		_update_hud()
 		return                          # cancelled, no flick spent
@@ -850,6 +945,23 @@ func _physics_process(delta: float) -> void:
 	if _wind_until > 0.0:
 		_wind_until = maxf(_wind_until - delta, 0.0)
 		ragdoll.apply_wind(_wind_dir, 70.0 * delta)
+
+	# Point 200: idle cannon pulse + suggested ghost arc (once per idle aim).
+	if state == GameState.PLAYING and not is_launched and not dragging and ragdoll != null:
+		if _aim_idle_until == 0.0:
+			_aim_idle_until = now + 4.0
+		if not _ghost_arc_shown and now >= _aim_idle_until:
+			_aim_idle_until = now + 1.2
+			_ghost_arc_shown = true
+			var _to_exit: Vector2 = (_room_exit - _room_slingshot)
+			if _to_exit.length() > 0.0:
+				_ghost_arc_dir = _to_exit.normalized()
+			if _ghost_arc_dir.y > -0.3:
+				_ghost_arc_dir = Vector2(_ghost_arc_dir.x, -0.6).normalized()
+			_ghost_arc_power = 0.8 * PHYSICS.max_launch * launch_power_mult
+			fx_layer.ring(_room_slingshot, 20.0, NVConfig.COLORS.cyan, 0.3, 3.0)  # cannon pulse
+	elif not (state == GameState.PLAYING and not is_launched and not dragging):
+		_aim_idle_until = 0.0
 
 	if state == GameState.PLAYING and not get_tree().paused:
 		hazard_layer.update(delta)      # drives the deterministic room clock
@@ -1143,9 +1255,13 @@ func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	if kind == "gem":
 		score += int(SCORE.gem)
 	fx_layer.burst(pos, NVConfig.COLORS.gold, 5)
-	fx_layer.damage_number(pos, value, NVConfig.COLORS.gold, label="")
+	# Point 199: floating +1 popup at pickup.
+	_push_score_popup(pos, value, NVConfig.COLORS.gold, "")
 	# Point 75: coin magnet sparkle trail + ring pulse on collect.
 	var _mag: int = save.get_upgrade_level("magnet")
+	# Point 194: oversized first targets pull with a wider magnet radius.
+	if _target_scale_mult > 1.0:
+		_mag += 1
 	if _mag > 0:
 		var _target: Vector2 = ragdoll.get_center()
 		var _mdir: Vector2 = (_target - pos)
@@ -1165,6 +1281,8 @@ func _on_exit_reached() -> void:
 	if state != GameState.PLAYING or exit_reached_this_room:
 		return
 	exit_reached_this_room = true
+	# Point 198: after first room clear, fail-forward checkpoint resets.
+	_checkpoint_pos = Vector2.ZERO
 	# Point 134: room1 cleared — mark reach-saver as done for this attempt.
 	if current_room == 1:
 		save.room1_softened = false
@@ -1668,6 +1786,23 @@ func _end_run(victory: bool) -> void:
 
 func _wipeout(reason: String) -> void:
 	wipeout_reason = reason
+	# Point 198: fail-forward first minute — respawn at last pad, combo kept half.
+	var _now: float = Time.get_ticks_msec() / 1000.0
+	if _now < _fail_forward_until and _checkpoint_pos.length_squared() > 0.0:
+		_room_streak = 0
+		style_chain = max(0, int(style_chain * 0.5))
+		_combo_meter = maxf(_combo_meter * 0.5, 0.0)
+		_update_hud()
+		ragdoll.place(_checkpoint_pos)
+		is_launched = false
+		settled = true
+		settle_timer = 0.0
+		flight_timer = 0.0
+		if flicks_left <= 0:
+			flicks_left = 1
+		_update_hud()
+		ui.show_gameplay()
+		return
 	# Point 113: near-miss retry — failing within one flick of the exit restarts
 	# the same room instantly: no game-over screen, no ad break.
 	if _fail_pos.distance_to(_room_exit) < 200.0 and flicks_used_room > 0:
@@ -2690,6 +2825,12 @@ func _draw() -> void:
 		# Aim preview while dragging (14 ballistic dots).
 		if dragging and state == GameState.PLAYING:
 			var dist: float = drag_start.distance_to(drag_end)
+			# Point 195: 8 px deadzone + aim curve (matches _try_launch).
+			if dist < 8.0:
+				dist = 0.0
+			else:
+				var _t: float = clamp(dist / PHYSICS.max_pull, 0.0, 1.0)
+				dist = _t * _t * PHYSICS.max_pull
 			var dir: Vector2 = drag_start - drag_end
 			if dir.length() > 0.0:
 				dir = dir.normalized()
@@ -2714,6 +2855,24 @@ func _draw() -> void:
 			draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)
 			draw_circle(center + (pull_anchor + co - center) * zoom, 6.0 * zoom, c)
 			draw_circle(center + (drag_end + co - center) * zoom, 5.0 * zoom, Color(c.r, c.g, c.b, 0.5))
+
+		# Point 200: dotted ghost arc — suggested shot, animates once on idle aim.
+		if _ghost_arc_shown and _aim_idle_until > 0.0 and Time.get_ticks_msec() / 1000.0 < _aim_idle_until and not dragging and not is_launched and state == GameState.PLAYING:
+			var _ga_now: float = Time.get_ticks_msec() / 1000.0
+			var _ga_dir: Vector2 = _ghost_arc_dir
+			var _ga_power: float = _ghost_arc_power
+			var _ga_p: Vector2 = center + (_room_slingshot + co - center) * zoom
+			var _ga_v: Vector2 = _ga_dir * _ga_power
+			var _ga_g: Vector2 = Vector2(0.0, PHYSICS.gravity * gravity_mult)
+			var _ga_pt: float = Time.get_ticks_msec() / 1000.0
+			for _gi in range(10):
+				var _ga_a: float = 0.35 + 0.25 * sin(_ga_pt * 6.0 + float(_gi) * 0.4)
+				if _gi % 2 == 0:
+					draw_circle(center + (_ga_p - center) * zoom, 2.5 * zoom, Color(NVConfig.COLORS["cyan"].r, NVConfig.COLORS["cyan"].g, NVConfig.COLORS["cyan"].b, _ga_a * 0.6))
+				_ga_p = _ga_p + _ga_v * 0.1
+				_ga_v = _ga_v + _ga_g * 0.1 * (1.0 - 0.12 * 0.1)
+			var _ga_tip: Vector2 = _room_slingshot + _ga_dir * 70.0
+			draw_line(center + (_room_slingshot + co - center) * zoom, center + (_ga_tip + co - center) * zoom, NVConfig.COLORS["cyan"], 2.0 * zoom)
 
 		# Rest position marker (always visible when not launched).
 		if not is_launched and state == GameState.PLAYING:
@@ -2829,27 +2988,27 @@ func _draw() -> void:
 				draw_line(edge + dir * 14.0, edge + dir * 6.0 + perp * 9.0, head, 3.0)
 				draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
 				draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
-				draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
-				# Point 181: instant objective arrow during the first 10 seconds — always visible
-				# toward the exit, plus a one-line goal (title -> PLAY -> playing in 1 click).
-				if state == GameState.PLAYING and not exit_reached_this_room and current_room == 1:
-					var _elapsed: float = Time.get_ticks_msec() / 1000.0 - _run_start_time
-					if _elapsed < 10.0:
-						var gco: Vector2 = cam + shake_offset
-						var doll_screen: Vector2 = center + (ragdoll.get_center() + gco - center) * zoom
-						var exit_screen: Vector2 = center + (_room_exit + gco - center) * zoom
-						var dir: Vector2 = (exit_screen - doll_screen)
-						if dir.length_squared() > 0.01:
-							dir = dir.normalized()
-						else:
-							dir = Vector2(1.0, 0.0)
-						var head: Color = NVConfig.COLORS["gold"]
-						var ink_c: Color = NVConfig.COLORS["ink"]
-						var tip: Vector2 = doll_screen + dir * 110.0
-						draw_line(doll_screen, tip, head, 3.0)
-						draw_line(tip, tip - dir * 10.0 + Vector2(-dir.y, dir.x) * 9.0, head, 3.0)
-						draw_line(tip, tip - dir * 10.0 - Vector2(-dir.y, dir.x) * 9.0, head, 3.0)
-						draw_line(doll_screen, doll_screen - dir * 16.0 + Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
+				draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
+				# Point 181: instant objective arrow during the first 10 seconds — always visible
+				# toward the exit, plus a one-line goal (title -> PLAY -> playing in 1 click).
+				if state == GameState.PLAYING and not exit_reached_this_room and current_room == 1:
+					var _elapsed: float = Time.get_ticks_msec() / 1000.0 - _run_start_time
+					if _elapsed < 10.0:
+						var gco: Vector2 = cam + shake_offset
+						var doll_screen: Vector2 = center + (ragdoll.get_center() + gco - center) * zoom
+						var exit_screen: Vector2 = center + (_room_exit + gco - center) * zoom
+						var dir: Vector2 = (exit_screen - doll_screen)
+						if dir.length_squared() > 0.01:
+							dir = dir.normalized()
+						else:
+							dir = Vector2(1.0, 0.0)
+						var head: Color = NVConfig.COLORS["gold"]
+						var ink_c: Color = NVConfig.COLORS["ink"]
+						var tip: Vector2 = doll_screen + dir * 110.0
+						draw_line(doll_screen, tip, head, 3.0)
+						draw_line(tip, tip - dir * 10.0 + Vector2(-dir.y, dir.x) * 9.0, head, 3.0)
+						draw_line(tip, tip - dir * 10.0 - Vector2(-dir.y, dir.x) * 9.0, head, 3.0)
+						draw_line(doll_screen, doll_screen - dir * 16.0 + Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
 						draw_line(doll_screen, doll_screen - dir * 16.0 - Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
 
 		# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
