@@ -124,10 +124,16 @@ func _finish_ad() -> void:
 	_ad_busy = false
 	ad_state_changed.emit(false)
 
-func _on_js_signal(args: Array) -> void:
-	if args.size() < 1:
+func _on_js_signal(args: Variant) -> void:
+	var what: String = ""
+	if args is Array:
+		if args.size() < 1:
+			return
+		what = String(args[0])
+	elif args is String:
+		what = args
+	else:
 		return
-	var what: String = String(args[0])
 	match what:
 		"ad_start":
 			if not _ad_busy:

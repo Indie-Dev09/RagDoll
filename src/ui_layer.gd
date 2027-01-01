@@ -98,6 +98,8 @@ var _banner_text: String = ""
 var _banner_sub: String = ""
 var _banner_color: Color = GOLD
 var _banner_timer: float = 0.0
+# Point 223: 3-2-1 ghost countdown shown on resume after blur.
+var _resume_countdown: float = 0.0
 var _banner_duration: float = 2.4
 
 var _hint_text: String = ""
@@ -479,7 +481,7 @@ func show_game_over(data: Dictionary) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y - 60.0
 	var stats_y: float = cy + 20.0
-	var by: float = stats_y + 160.0
+	var by: float = stats_y + 176.0   # below the 1-glance result card
 	if revive:
 		# Point 163: revive offer — cost shown up front, countdown ring, decline button equal size.
 		_revive_left = 10.0
@@ -494,8 +496,9 @@ func show_game_over(data: Dictionary) -> void:
 			add_btn(sx + (sw + 16.0), by, sw, 52.0, "😐 OK", Callable(self, "_on_exit_survey").bind("ok"))
 			add_btn(sx + (sw + 16.0) * 2.0, by, sw, 52.0, "😞 CONFUSING", Callable(self, "_on_exit_survey").bind("confusing"))
 		else:
-			add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
-	var _oy: float = by + 76.0
+			# Point 225: one big RETRY — the primary action on the result screen.
+			add_btn(cx - 140.0, by, 280.0, 66.0, "RETRY", retry_pressed)
+	var _oy: float = by + 82.0
 	if data.has("continue_ok") and data.continue_ok:
 		add_btn(cx - 130.0, _oy, 260.0, 60.0, "CONTINUE (AD)", run_continue_pressed)
 		_oy += 76.0
@@ -701,6 +704,10 @@ func set_ad_busy(busy: bool) -> void:
 # Point 187: set the room-transition wipe alpha (0.0–1.0) for the sunset curtain overlay.
 func set_wipe_alpha(alpha: float) -> void:
 	_wipe_alpha = clampf(alpha, 0.0, 1.0)
+
+# Point 223: set the 3-2-1 resume countdown (seconds remaining, drawn on the pause screen).
+func set_resume_countdown(seconds: float) -> void:
+	_resume_countdown = clampf(seconds, 0.0, 3.0)
 
 func get_screen() -> String:
 	return screen_name
@@ -1350,7 +1357,6 @@ func _draw_gameover(sz: Vector2) -> void:
 	var reason: String = _last_over_data.has("reason") and String(_last_over_data["reason"]) or ""
 	var score: int = _last_over_data.has("score") and int(_last_over_data["score"]) or 0
 	var rooms: int = _last_over_data.has("rooms") and int(_last_over_data["rooms"]) or 0
-	var best_flick: int = _last_over_data.has("best_flick") and int(_last_over_data["best_flick"]) or 0
 	var time: float = _last_over_data.has("time") and float(_last_over_data["time"]) or 0.0
 	var coins: int = _last_over_data.has("coins") and int(_last_over_data["coins"]) or 0
 	var best_score: int = _last_over_data.has("best_score") and int(_last_over_data["best_score"]) or 0
@@ -1358,67 +1364,68 @@ func _draw_gameover(sz: Vector2) -> void:
 	var endless: bool = _last_over_data.has("endless") and _last_over_data["endless"]
 	var daily: bool = _last_over_data.has("daily") and _last_over_data["daily"]
 	var daily_streak: int = _last_over_data.has("daily_streak") and int(_last_over_data["daily_streak"]) or 0
+	var death_cause: String = _last_over_data.has("death_cause") and String(_last_over_data["death_cause"]) or ""
+	var next_unlock_id: String = _last_over_data.has("next_unlock_id") and String(_last_over_data["next_unlock_id"]) or ""
+	var next_unlock_cost: int = int(_last_over_data.has("next_unlock_cost") and _last_over_data["next_unlock_cost"] or 0)
+	var next_unlock_needed: int = int(_last_over_data.has("next_unlock_needed") and _last_over_data["next_unlock_needed"] or 0)
 
 	var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
 	var title_color: Color = victory and GOLD or RED
 	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 130.0), center=true)
-	draw_text(reason, DIM, 30.0, Vector2(cx, cy - 70.0), center=true)
+	if not victory and death_cause != "":
+		draw_text(death_cause.upper(), RED, 24.0, Vector2(cx, cy - 74.0), center=true)
 	# Result card panel (point 47).
-	var card: Rect2 = Rect2(cx - 310.0, cy - 140.0, 620.0, 320.0)
+	var card: Rect2 = Rect2(cx - 300.0, cy - 60.0, 600.0, 250.0)
 	draw_rect(card, PANEL, true, 10.0)
 	draw_rect(card, title_color, false, 2.0)
 	# Celebration confetti for a new best run (point 88).
 	if is_new_best:
-		_draw_celebration(Vector2(cx, cy - 60.0))
+		_draw_celebration(Vector2(cx, cy + 10.0))
 
-	# Stat grid.
-	var stats_y: float = cy + 20.0
-	draw_text("SCORE  " + str(score), TEXT, 28.0, Vector2(cx - 250.0, stats_y))
-	draw_text("ROOMS  " + str(rooms), TEXT, 28.0, Vector2(cx - 40.0, stats_y))
-	draw_text("BEST FLICK  " + str(best_flick), TEXT, 28.0, Vector2(cx + 190.0, stats_y))
-	# Point 177: score breakdown — style mult + total impacts this run.
-	var _style_mult: float = float(_last_over_data.has("style_mult") and _last_over_data["style_mult"] or 1.0)
-	var _impacts: int = int(_last_over_data.has("impacts") and _last_over_data["impacts"] or 0)
-	draw_text("STYLE  x%0.1f" % [_style_mult], CYAN, 20.0, Vector2(cx - 250.0, stats_y + 60.0))
-	draw_text("IMPACTS  %d" % [_impacts], TEXT, 20.0, Vector2(cx - 40.0, stats_y + 60.0))
-	draw_text("TIME  " + fmt("%0.1fs", time), TEXT, 28.0, Vector2(cx - 250.0, stats_y + 40.0))
-	draw_text("COINS  " + str(coins), GOLD, 28.0, Vector2(cx - 40.0, stats_y + 40.0))
-	draw_text("BEST  " + str(best_score), VIOLET, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
-	if endless:
-		var dist_m: int = int(floor(float(_last_over_data.has("distance") and _last_over_data["distance"] or 0.0) / 100.0))
-		draw_text("DIST  %dm" % [dist_m], GOLD, 28.0, Vector2(cx - 250.0, stats_y + 80.0))
-		# Point 202: near-best tease — distance vs best as a filled bar.
-		var _best_dist: int = int(save.best_distance)
-		if _best_dist > 0:
-			var _pct: float = clampf(float(dist_m) / float(max(1, _best_dist)), 0.0, 1.0)
-			var _bx: float = cx - 250.0
-			var _by: float = stats_y + 112.0
-			var _bw: float = 340.0
-			draw_text("BEST %dm" % [_best_dist], DIM, 18.0, Vector2(_bx, _by))
-			draw_rect(Rect2(_bx, _by + 20.0, _bw, 8.0), SLATE)
-			draw_rect(Rect2(_bx, _by + 20.0, _bw * _pct, 8.0), GOLD)
-			draw_text("%d%% of best" % [int(_pct * 100.0)], DIM, 15.0, Vector2(_bx + _bw * 0.5, _by + 36.0), center=true)
-	if daily and daily_streak > 0:
-		draw_text("DAILY STREAK: %d" % [daily_streak], CYAN, 20.0, Vector2(cx + 190.0, stats_y + 80.0))
+	# --- 1-glance result: score, best, delta bar (point 225) ---
+	var sx: float = cx - 210.0
+	draw_text("SCORE", DIM, 18.0, Vector2(sx, cy + 14.0))
+	draw_text(str(score), TEXT, 44.0, Vector2(sx, cy + 36.0))
+	var bx: float = cx + 130.0
+	draw_text("BEST", DIM, 18.0, Vector2(bx, cy + 14.0))
+	draw_text(str(best_score), VIOLET, 44.0, Vector2(bx, cy + 36.0))
+	# Delta % bar between score and best.
+	var _delta_pct: float = 0.0
+	var _delta_text: String = ""
+	if best_score > 0:
+		_delta_pct = clampf(float(score) / float(max(1, best_score)), 0.0, 1.0)
+		_delta_text = "%d%% of best" % [int(_delta_pct * 100.0)]
+	elif score > 0:
+		_delta_text = is_new_best and "NEW BEST" or ""
+	var _bar_x: float = sx + 105.0
+	var _bar_y: float = cy + 52.0
+	var _bar_w: float = 210.0
+	draw_rect(Rect2(_bar_x, _bar_y, _bar_w, 7.0), SLATE)
+	draw_rect(Rect2(_bar_x, _bar_y, _bar_w * _delta_pct, 7.0), is_new_best and GOLD or CYAN)
+	draw_text(_delta_text, DIM, 15.0, Vector2(_bar_x + _bar_w * 0.5, _bar_y + 19.0), center=true)
+
+	# --- Open-loop tease: next scarf/unlock progress beside retry (point 230) ---
+	var _nu_y: float = cy + 92.0
+	if next_unlock_id != "" and next_unlock_cost > 0:
+		var _nu_pct: float = clampf(1.0 - float(next_unlock_needed) / float(max(1, next_unlock_cost)), 0.0, 1.0)
+		draw_text("NEXT SCARF: %s" % [next_unlock_id], DIM, 18.0, Vector2(cx - 190.0, _nu_y))
+		draw_rect(Rect2(cx - 190.0, _nu_y + 20.0, 380.0, 7.0), SLATE)
+		draw_rect(Rect2(cx - 190.0, _nu_y + 20.0, 380.0 * _nu_pct, 7.0), GOLD)
+		draw_text("%d coins to unlock" % [next_unlock_needed], GOLD, 17.0, Vector2(cx, _nu_y + 34.0), center=true)
+	elif not victory:
+		draw_text("PLAY AGAIN TO UNLOCK MORE SCARVES", DIM, 16.0, Vector2(cx, _nu_y), center=true)
+	draw_text("ROOMS  %d   TIME  %s" % [rooms, fmt("%0.1fs", time)], DIM, Vector2(cx, _nu_y + 64.0), center=true)
+
 	if is_new_best:
 		var nb_pulse: float = 1.0 + 0.2 * sin(_celebrate_timer * 8.0)
-		var nb_size: float = 34.0 * nb_pulse
-		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, stats_y + 120.0), center=true)
-		draw_text("BEST SCORE %d" % [best_score], GOLD, 22.0, Vector2(cx, stats_y + 150.0), center=true)
-	# Point 136: run-summary card — stars + one next action.
-	var total_stars: int = int(_last_over_data.has("total_stars") and _last_over_data["total_stars"] or 0)
-	draw_text("STARS  " + str(total_stars), GOLD, 28.0, Vector2(cx + 190.0, stats_y + 40.0))
-	draw_text("NEXT: " + (_last_over_data.has("next_action") and String(_last_over_data["next_action"]) or "PLAY AGAIN"), DIM, 20.0, Vector2(cx, stats_y + 180.0), center=true)
-	# Point 137: rewarded double-coins — once per run, supported-guarded.
-	var _double_ok: bool = _last_over_data.has("victory") and not _last_over_data["victory"] and _last_over_data.has("double_coins_ok") and _last_over_data["double_coins_ok"]
-	if _double_ok and portal.get_platform_name() != "local":
-		draw_text("DOUBLE COINS? WATCH REWARDED AD", DIM, 20.0, Vector2(cx, stats_y + 210.0), center=true)
+		var nb_size: float = 30.0 * nb_pulse
+		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, _nu_y + 92.0), center=true)
 	# Point 110: thanks after the exit survey is answered.
 	if _last_over_data.has("exit_survey") and _last_over_data.exit_survey != "":
-		draw_text("THANKS FOR THE FEEDBACK", GOLD, 18.0, Vector2(cx, 680.0), center=true)
+		draw_text("THANKS FOR THE FEEDBACK", GOLD, 16.0, Vector2(cx, 680.0), center=true)
 	# Point 110: exit survey prompt.
 	if _survey_pending and not is_new_best:
-		draw_text("HOW WAS THE ROOM?", DIM, 20.0, Vector2(cx, 452.0), center=true)
+		draw_text("HOW WAS THE ROOM?", DIM, 16.0, Vector2(cx, 452.0), center=true)
 	# Point 163: revive countdown ring over the REVIVE button (gold, alpha 0.9).
 	if _revive_left > 0.0 and _revive_btn_rect.has_no_area() == false:
 		var ring_center: Vector2 = _revive_btn_rect.position + _revive_btn_rect.size * 0.5
@@ -1434,6 +1441,13 @@ func _draw_gameover(sz: Vector2) -> void:
 func _draw_pause(sz: Vector2) -> void:
 	var cx: float = CENTER_X
 	var cy: float = CENTER_Y
+	# Point 223: 3-2-1 ghost countdown on resume after blur — shown over the pause.
+	if _resume_countdown > 0.0:
+		var remain: int = int(ceilf(_resume_countdown))
+		var pulse: float = 0.8 + 0.4 * sin(Time.get_ticks_msec() / 1000.0 * 8.0)
+		draw_text(str(remain), GOLD, 110.0 * pulse, Vector2(cx, cy - 40.0), center=true)
+		draw_text("RESUMING", CYAN, 22.0, Vector2(cx, cy + 70.0), center=true)
+		return
 	draw_text("PAUSED", TEXT, 72.0, Vector2(cx, cy - 100.0), center=true)
 	# Point 102: next session goal on the pause screen.
 	if _pause_session_goal != "":

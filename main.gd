@@ -87,6 +87,21 @@ var _deaths_this_run: int = 0
 var _deaths_total: int = 0
 var _last_ad_time: float = 0.0
 var _ad_awaiting_resume: bool = false
+# Point 222: death-to-retry — 0.3s freeze showing cause of death, then instant retry.
+var _death_freeze_until: float = 0.0
+var _death_cause: String = ""
+# Point 223: auto-pause on blur + 3-2-1 ghost countdown on resume.
+# The countdown ticks via _resume_countdown_timer (PAUSE_MODE_ALWAYS) so it
+# keeps advancing while the scene tree is paused on blur.
+var _blur_paused: bool = false
+var _resume_countdown_timer: Timer
+var _resume_ticks: int = 0
+# Point 224: periodic autosave interval (every change is also saved inline).
+var _autosave_timer: float = 0.0
+# Point 226: hint escalation stage (0 = none, 1 = cannon glow, 2 = ghost arc).
+var _hint_escalation_stage: int = 0
+# Point 227: last detected input device (touch / mouse / keyboard).
+var _last_input_device: String = ""
 # Point 209: rewarded continue once per endless run from last checkpoint.
 var _continue_used_this_run: bool = false
 # Point 201/202: near-best tease on the end screen.
@@ -390,6 +405,15 @@ func _ready() -> void:
 
 	audio = NVGameAudio.new()
 	add_child(audio)
+	# Point 223: resume countdown timer keeps ticking while the tree is
+	# paused (blur pause) so the 3-2-1 ghost countdown can auto-resume.
+	_resume_countdown_timer = Timer.new()
+	_resume_countdown_timer.wait_time = 1.0
+	_resume_countdown_timer.one_shot = false
+	_resume_countdown_timer.autostart = false
+	_resume_countdown_timer.pause_mode = Node.PAUSE_MODE_ALWAYS
+	_resume_countdown_timer.timeout.connect(_on_resume_countdown_tick)
+	add_child(_resume_countdown_timer)
 
 	portal = load("res://src/portal.gd").new()
 
@@ -482,15 +506,30 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	portal.notify_ready()
 
 func _notification(what: int) -> void:
-	# Point 84 + 97: focus/blur safety. On blur: auto-pause + mute audio. Never
-	# auto-resume — the player resumes intentionally from the pause menu. On
-	# regain: clamp the next delta so a tab-away gap never jumps the sim.
+	# Point 84 + 97: focus/blur safety. On blur: auto-pause + mute audio.
+	# On regain: 3-2-1 ghost countdown then auto-resume (never punish tab switch).
+	var now: float = Time.get_ticks_msec() / 1000.0
 	if what == MainLoop.NOTIFICATION_WM_FOCUS_OUT:
 		if state == GameState.PLAYING:
 			_pause_game()
+			_blur_paused = true
+		# Cancel any in-flight resume countdown so we never auto-resume
+		# while the tab is still hidden.
+		if _resume_ticks > 0 and _resume_countdown_timer != null:
+			_resume_countdown_timer.stop()
+			_resume_ticks = 0
+			ui.set_resume_countdown(0.0)
 		audio.set_muted(true)
 	elif what == MainLoop.NOTIFICATION_WM_FOCUS_IN:
-		_delta_guard = true
+		if _blur_paused and state == GameState.PAUSED:
+			_resume_ticks = 3
+			ui.set_resume_countdown(3.0)
+			_delta_guard = true
+			if _resume_countdown_timer != null:
+				_resume_countdown_timer.stop()
+				_resume_countdown_timer.start()
+		else:
+			_delta_guard = true
 
 # Build gameplay layers (world, hazards, ragdoll, fx) once, lazily on first run start.
 # Keeping this out of _ready() keeps the title screen lightweight for startup memory.
@@ -801,6 +840,11 @@ func _restart_run() -> void:
 # --- Input ---
 
 func _input(event: InputEvent) -> void:
+	# Point 227: track the active input device so hints match what the player can use.
+	if event is InputEventScreenTouch:
+		_last_input_device = "touch"
+	elif event is InputEventMouseButton or event is InputEventMouseMotion:
+		_last_input_device = "mouse"
 	# Point 116: tap skips the room intro banner.
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed):
 		# Point 192: one-tap first launch — tap anywhere in the first 5 s
@@ -1052,22 +1096,30 @@ func _physics_process(delta: float) -> void:
 			dragging = false
 			_try_launch()
 
-	# Point 200: idle cannon pulse + suggested ghost arc (once per idle aim).
+	# Point 226: hint escalation — 0-3s none, 3-5s cannon glow, then one ghost arc.
+	# Any input cancels. Hints are visual only (never a text wall over 8 words).
 	if state == GameState.PLAYING and not is_launched and not dragging and ragdoll != null:
 		if _aim_idle_until == 0.0:
-			_aim_idle_until = now + 4.0
-		if not _ghost_arc_shown and now >= _aim_idle_until:
-			_aim_idle_until = now + 1.2
+			_aim_idle_until = now + 3.0   # deadline: cannon glow
+			_hint_escalation_stage = 0
+		if _hint_escalation_stage == 0 and now >= _aim_idle_until:
+			_hint_escalation_stage = 1
+			_aim_idle_until = now + 2.0   # deadline: ghost arc (5 s total idle)
+			fx_layer.ring(_room_slingshot, 20.0, NVConfig.COLORS.cyan, 0.25, 3.0)  # cannon glow
+		elif _hint_escalation_stage == 1 and now >= _aim_idle_until and not _ghost_arc_shown:
+			_hint_escalation_stage = 2
 			_ghost_arc_shown = true
+			_aim_idle_until = now + 1.2   # arc draw window
 			var _to_exit: Vector2 = (_room_exit - _room_slingshot)
 			if _to_exit.length() > 0.0:
 				_ghost_arc_dir = _to_exit.normalized()
 			if _ghost_arc_dir.y > -0.3:
 				_ghost_arc_dir = Vector2(_ghost_arc_dir.x, -0.6).normalized()
 			_ghost_arc_power = 0.8 * PHYSICS.max_launch * launch_power_mult
-			fx_layer.ring(_room_slingshot, 20.0, NVConfig.COLORS.cyan, 0.3, 3.0)  # cannon pulse
 	elif not (state == GameState.PLAYING and not is_launched and not dragging):
 		_aim_idle_until = 0.0
+		_hint_escalation_stage = 0
+		_ghost_arc_shown = false
 
 	if state == GameState.PLAYING and not get_tree().paused:
 		hazard_layer.update(delta)      # drives the deterministic room clock
@@ -1838,6 +1890,17 @@ func _end_run(victory: bool) -> void:
 		save.record_daily_top5(score, daily_key)
 
 	var reason: String = "ALL 8 ROOMS CLEARED" if victory else wipeout_reason
+	# Point 230: next unlock progress — next locked scarf/skin and coins remaining.
+	var _next_unlock_id: String = ""
+	var _next_unlock_cost: int = 0
+	var _next_unlock_needed: int = 0
+	for _sid in NVConfig.SKIN_ORDER:
+		if not save.skins.has(_sid):
+			var _skin: Dictionary = NVConfig.get_skin(_sid)
+			_next_unlock_id = _sid
+			_next_unlock_cost = int(_skin.has("cost") and _skin["cost"] or 0)
+			_next_unlock_needed = max(0, _next_unlock_cost - save.coins)
+			break
 	_last_over_data = {
 		"victory": victory,
 		"reason": reason,
@@ -1865,6 +1928,12 @@ func _end_run(victory: bool) -> void:
 		# Point 177: score breakdown — style chain + total impacts this run.
 		"style_mult": style_mult,
 		"impacts": impacts_total,
+		# Point 222: cause of death shown on the game-over screen (0.3s freeze precedes this).
+		"death_cause": not victory and wipeout_reason or "",
+		# Point 230: next scarf/unlock progress bar with exact remaining amount.
+		"next_unlock_id": _next_unlock_id,
+		"next_unlock_cost": _next_unlock_cost,
+		"next_unlock_needed": _next_unlock_needed,
 	}
 	# Point 88: best-run celebration — banner + confetti (drawn by ui_layer).
 	if is_new_best:
@@ -1969,6 +2038,13 @@ func _wipeout(reason: String) -> void:
 	# Point 127: haptics on death.
 	if save.haptics:
 		portal.vibrate(100)
+	# Point 222: death-to-retry — 0.3s freeze showing cause of death, then
+	# instant retry (one tap / Enter on the result screen restarts, no extra
+	# fade, ad, or score modal between death and retry).
+	_death_cause = wipeout_reason
+	_death_freeze_until = Time.get_ticks_msec() / 1000.0 + 0.3
+	hitstop_until = _death_freeze_until
+	ui.push_toast("DIED", wipeout_reason.upper(), NVConfig.COLORS.red, "trophy")
 	_end_run(victory: false)
 
 # --- Pause / title / shop ---
@@ -2004,6 +2080,17 @@ func _resume_game() -> void:
 	get_tree().paused = false
 	portal.gameplay_start()
 	ui.hide_pause()
+	_blur_paused = false
+
+# Point 223: 3-2-1 ghost countdown ticks while the tree is paused (blur pause).
+func _on_resume_countdown_tick() -> void:
+	_resume_ticks -= 1
+	ui.set_resume_countdown(float(_resume_ticks))
+	if _resume_ticks <= 0:
+		_resume_ticks = 0
+		_blur_paused = false
+		_resume_countdown_timer.stop()
+		_resume_game()
 
 func _goto_title() -> void:
 	get_tree().paused = false
@@ -2091,6 +2178,8 @@ func _reroll_draft() -> void:
 func _unhandled_key_input(event: InputEventKey) -> void:
 	if not event.pressed:
 		return
+	# Point 227: keyboard input switches the active input device.
+	_last_input_device = "keyboard"
 	match event.keycode:
 		KEY_ESCAPE, KEY_P:
 			if state == GameState.PLAYING:
@@ -2828,6 +2917,14 @@ func _process(delta: float) -> void:
 		_session_time += delta
 	_tick_session_goals()
 
+	# Point 224: persist frequently — save on every change (inline) plus a 5 s
+	# interval so tab kill / reload loses no progress.
+	_autosave_timer += delta
+	if _autosave_timer >= 5.0:
+		_autosave_timer = 0.0
+		if save != null:
+			save.save_data()
+
 	# Point 220: soak-test debug stats — sampled once per second (debug builds only).
 	if DEBUG_BUILD:
 		_dbg_tick += delta
@@ -3384,6 +3481,8 @@ func _draw() -> void:
 			"Draw calls: %s" % [dc],
 			"Live particles: %d" % [_dbg_live_particles],
 			"Static memory: %.1f MB" % [_dbg_static_mb],
+		# Point 221: cold-load timing (ms from app start to first frame).
+		"Cold load: %d ms" % [int(save.ttf_ms)],
 		]
 		var pad: float = 8.0
 		var line_h: float = 17.0

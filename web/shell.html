@@ -539,6 +539,12 @@ window.NVJS = (function () {
 	}
 
 	window.addEventListener('pointerdown', function () { focusCanvas(); }, { passive: true });
+	// Point 223: page visibility (tab switch) — auto-pause / resume with 3-2-1 countdown.
+	window.addEventListener('visibilitychange', function () {
+		if (typeof window.NVJS.onSignal === 'function') {
+			try { window.NVJS.onSignal(document.hidden ? 'pause' : 'resume'); } catch (e) {}
+		}
+	});
 	document.addEventListener('keydown', function (e) {
 		var k = e.key;
 		if (k === ' ' || k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
