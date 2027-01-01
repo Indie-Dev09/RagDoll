@@ -49,6 +49,8 @@ var high_contrast: bool = false
 var reduce_motion: bool = false
 # Point 127: mobile haptics via guarded navigator.vibrate bridge.
 var haptics: bool = true
+# Point 250: screen shake intensity, 0 (off) to 100 (max), persisted.
+var shake_level: int = 70
 
 # Save format version — used to merge defaults over older saves without wiping progress (point 98).
 var version: int = 2
@@ -247,6 +249,7 @@ func _reset_defaults() -> void:
 	high_contrast = false   # point 125
 	reduce_motion = false   # point 126
 	haptics = true          # point 127
+		shake_level = 70        # point 250: screen shake intensity 0-100
 	best_distance = 0
 	room_perfects = {}
 	touch_sensitivity = 1.0
@@ -445,6 +448,7 @@ func _apply_dict(d: Dictionary) -> void:
 	high_contrast = bool(d.get("high_contrast", false))
 	reduce_motion = bool(d.get("reduce_motion", false))
 	haptics = bool(d.get("haptics", true))
+	shake_level = int(clamp(int(d.get("shake_level", 70)), 0, 100))
 	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
 	var raw_top5: Variant = d.get("daily_top5", [])
 	if typeof(raw_top5) == TYPE_ARRAY:
@@ -706,6 +710,8 @@ func _to_json() -> String:
 		"larger_aim_dots": larger_aim_dots,
 		"ghost_enabled": ghost_enabled,
 		"film_grain": film_grain,
+		"reduce_motion": reduce_motion,
+		"shake_level": shake_level,
 		"best_distance": best_distance,
 		"daily_top5": daily_top5,
 		"daily_top5_date": daily_top5_date,

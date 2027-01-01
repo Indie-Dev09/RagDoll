@@ -120,6 +120,25 @@ func burst(pos: Vector2, color: Color, count: int = 12, speed: float = 180.0, li
 		}
 		_push(_particles, entry, CAP_PARTICLES)
 
+# Point 241: head-hit star burst — particles radiate in sharp star spikes on
+# hard hits to the head, so head impacts read clearly from body impacts.
+func star_burst(pos: Vector2, color: Color, count: int = 8, radius: float = 26.0, speed: float = 240.0, life: float = 0.35) -> void:
+	if _low_end:
+		count = max(1, count / 2)
+	var spike: float = TAU / float(max(count, 1))
+	for i in range(count):
+		var ang: float = float(i) * spike
+		var dir: Vector2 = Vector2(cos(ang), sin(ang))
+		var entry: Dictionary = {
+			"pos": pos,
+			"vel": dir * speed,
+			"color": color,
+			"size": 3.0,
+			"age": 0.0,
+			"life": life,
+		}
+		_push(_particles, entry, CAP_PARTICLES)
+
 func spark(pos: Vector2, color: Color, direction: Vector2, count: int = 6, speed: float = 240.0, life: float = 0.3) -> void:
 	var dir: Vector2 = direction
 	if dir.length_squared() < 0.01:

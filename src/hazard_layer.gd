@@ -19,6 +19,9 @@ signal near_miss(kind: String, pos: Vector2)
 signal coin_collected(kind: String, pos: Vector2, value: int)
 signal exit_reached()
 signal cannon_fired(pos: Vector2, dir: Vector2)   # point 79: emitted when a cannon launches a ball
+# Point 243: emitted when a coin/gem is pulled into the magnet chain; main.gd
+# plays a pitch-rising blip per coin in the chain.
+signal coin_pulled(pos: Vector2, pitch: float)
 
 # --- Viewport and locked timing constants ---
 const VIEWPORT_SIZE: Vector2 = Vector2(1280.0, 720.0)
@@ -47,6 +50,8 @@ const LASER_PRE_BLINK: float = 0.3
 
 const MUZZLE_BLINK: float = 0.1
 const EXIT_RADIUS: float = 20.0
+# Point 243: coin magnet — coins/gems within this radius streak toward the doll.
+const MAGNET_PULL_SPEED: float = 220.0
 const COIN_RADIUS: float = 8.0
 const GEM_RADIUS: float = 12.0
 
@@ -70,9 +75,12 @@ const SPRING_SQUASH_STIFFNESS: float = 28.0
 const SPRING_SQUASH_DAMPING: float = 14.0
 
 # Live state.
-var _instances: Array = []       # { kind, node, pos, size, anchor, a, b, period, phase, dir, speed, on_frac, active, last_cycle, fire_blink_until, value, consumed }
+var _instances: Array = []       # { kind, node, pos, size, anchor, a, b, period, phase, dir, speed, on_frac, active, last_cycle, fire_blink_until, value, consumed, mag_pulled }
 var _ball_pool: Array = []       # { node, active, cannon_id, velocity }
 var t_sec: float = 0.0
+# Point 243: magnet radius in pixels (0 = off). Set by main.gd each frame from
+# the magnet upgrade level; pickups inside it streak toward the doll.
+var magnet_radius: float = 0.0
 var _paused: bool = false
 var _time_scale: float = 1.0
 # Point 125: colourblind-safe hazards — shape/icon cues, not colour only.
@@ -207,6 +215,7 @@ func update(delta: float) -> void:
 	_update_balls(delta)
 	_despawn_balls()
 	_check_near_misses()
+		_update_magnet(delta)   # point 243: coin magnet trail
 
 	queue_redraw()
 
@@ -402,6 +411,34 @@ func _check_near_misses() -> void:
 		if center.distance_to(h.pos) < dist:
 			_near_miss_done[key] = true
 			emit_signal("near_miss", kind, h.pos)
+
+
+# Point 243: coin magnet — pull coins/gems toward the ragdoll within magnet_radius,
+# emitting coin_pulled once per coin so main.gd plays pitch-rising blips per chain.
+func _update_magnet(delta: float) -> void:
+	if magnet_radius <= 0.0 or ragdoll_ref == null:
+		return
+	var target: Vector2 = _doll_center()
+	var step: float = MAGNET_PULL_SPEED * delta
+	for h in _instances:
+		var kind: String = h.kind
+		if kind != "coin" and kind != "gem":
+			continue
+		if h.get("consumed", false):
+			continue
+		var dir: Vector2 = target - h.pos
+		var d: float = dir.length()
+		if d > magnet_radius:
+			continue
+		if d < 1.0:
+			continue  # already on top of the doll; let contact collection handle it
+		dir = dir.normalized()
+		h.pos = h.pos + dir * step
+		h.node.position = h.pos
+		if not h.get("mag_pulled", false):
+			h["mag_pulled"] = true
+			var chain_pitch: float = clampf(0.7 + d / 300.0, 0.6, 1.4)
+			emit_signal("coin_pulled", h.pos, chain_pitch)
 
 
 func _doll_center() -> Vector2:
@@ -745,6 +782,15 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			# Ink outline around spike base.
 			var _sp_half: Vector2 = size * 0.5
 			draw_line(pos + Vector2(-_sp_half.x, _sp_half.y), pos + Vector2(_sp_half.x, _sp_half.y), NVConfig.COLORS["ink"], 2.0)
+				# Point 245: proximity telegraph — spikes glow/pulse as the doll
+				# approaches so death is telegraphed ~0.5s before contact.
+				var _tc: Vector2 = _doll_center()
+				var _td: float = pos.distance_to(_tc)
+				if _td < 96.0:
+					var _tp: float = 0.5 + 0.5 * sin(t * 8.0)
+					var _ta: float = clampf(1.0 - _td / 96.0, 0.0, 1.0) * 0.5 * _tp
+					draw_circle(pos, size.x * 0.5 + 14.0, Color(NVConfig.COLORS["red"], _ta))
+					draw_circle(pos, size.x * 0.5 + 4.0, Color(NVConfig.COLORS["red"], _ta * 0.5))
 
 		"saw":
 			draw_line(h.a, h.b, NVConfig.COLORS["cyan"], 2.0)
@@ -754,7 +800,15 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			draw_circle(pos, r * 1.1, glow)
 			# Ink outline.
 			draw_circle(pos, r * 1.1, NVConfig.COLORS["ink"], false, 2.0)
-			# Point 160: reuse cached array to avoid per-frame PackedVector2Array allocation.
+			# Point 245: proximity telegraph — saw pulses as the doll approaches
+			# so death is telegraphed ~0.5s before contact.
+			var _tc: Vector2 = _doll_center()
+			var _td: float = pos.distance_to(_tc)
+			if _td < 96.0:
+				var _tp: float = 0.5 + 0.5 * sin(t * 10.0)
+				var _ta: float = clampf(1.0 - _td / 96.0, 0.0, 1.0) * 0.5 * _tp
+				draw_circle(pos, r * 1.1 + 10.0, Color(NVConfig.COLORS["violet"], _ta))
+		# Point 160: reuse cached array to avoid per-frame PackedVector2Array allocation.
 			_saw_teeth_cache.clear()
 			var teeth: int = 10
 			for i in range(teeth * 2):
@@ -832,18 +886,17 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 
 		_:
 			draw_rect(Rect2(pos - size * 0.5, size), color)
-	# Point 125: high-contrast badge — shape cue so each hazard kind is
-	# distinguishable without relying on colour alone.
-	if _high_contrast:
-		var badge: Rect2 = Rect2(pos - Vector2(6.0, 6.0), Vector2(12.0, 12.0))
-		draw_rect(badge, Color(1.0, 1.0, 1.0, 0.95), true, 3.0)
-		draw_rect(badge, Color(0.0, 0.0, 0.0, 0.8), false, 2.0)
-		var hc: Color = _hazard_color(kind)
-		match kind:
-			"saw": draw_line(badge.position, badge.position + Vector2(12.0, 12.0), hc, 2.0)
-			"spikes": draw_triangle(badge.position + Vector2(6.0, 1.0), badge.position + Vector2(1.0, 11.0), badge.position + Vector2(11.0, 11.0), hc)
-			"laser": draw_line(badge.position + Vector2(2.0, 6.0), badge.position + Vector2(10.0, 6.0), hc, 2.0)
-			_: draw_rect(badge.grow(-2.0), hc, false, 1.0)
+	# Point 249: colorblind-safe hazards — shape/icon coding always, not colour
+	# alone, so every hazard kind is readable without relying on colour.
+	var badge: Rect2 = Rect2(pos - Vector2(6.0, 6.0), Vector2(12.0, 12.0))
+	draw_rect(badge, Color(1.0, 1.0, 1.0, 0.95), true, 3.0)
+	draw_rect(badge, Color(0.0, 0.0, 0.0, 0.8), false, 2.0)
+	var hc: Color = _hazard_color(kind)
+	match kind:
+		"saw": draw_line(badge.position, badge.position + Vector2(12.0, 12.0), hc, 2.0)
+		"spikes": draw_triangle(badge.position + Vector2(6.0, 1.0), badge.position + Vector2(1.0, 11.0), badge.position + Vector2(11.0, 11.0), hc)
+		"laser": draw_line(badge.position + Vector2(2.0, 6.0), badge.position + Vector2(10.0, 6.0), hc, 2.0)
+		_: draw_rect(badge.grow(-2.0), hc, false, 1.0)
 
 
 func _draw_spikes(pos: Vector2, size: Vector2, color: Color, glow: Color) -> void:

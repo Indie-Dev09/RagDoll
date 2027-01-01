@@ -145,6 +145,8 @@ var _session_perfects: int = 0
 var _session_goals: Array = []
 # Point 104: combo meter (0-100, drains slowly, refills on bounces/coins, bonus at run end).
 var _combo_meter: float = 0.0
+var _combo_tick_acc: float = 0.0
+# Point 246: combo timer tick in the last second.
 var _combo_bonus_paid: bool = false
 # Point 106: ghost of best run per room.
 var _room_ghosts: Dictionary = {}
@@ -321,6 +323,9 @@ var pit_saves_left: int = 0
 # Juice / timing
 var hitstop_until: float = 0.0
 var shake: float = 0.0
+# Point 244: landing prediction dot — faint dot where the doll will land if no input.
+var _landing_dot_pos: Vector2 = Vector2.ZERO
+var _landing_dot_alpha: float = 0.0
 # Point 97: clamp the first delta after the window regains focus so a large
 # tab-away gap never jumps the sim / run clock (no physics jump on regain).
 var _delta_guard: bool = false
@@ -575,6 +580,7 @@ func _build_world() -> void:
 	hazard_layer.hazard_contact.connect(_on_hazard_contact)
 	hazard_layer.near_miss.connect(_on_near_miss)
 	hazard_layer.coin_collected.connect(_on_coin_collected)
+	hazard_layer.coin_pulled.connect(_on_coin_pulled)   # point 243: magnet trail pitch blip
 	hazard_layer.exit_reached.connect(_on_exit_reached)
 	hazard_layer.cannon_fired.connect(_on_cannon_fired)   # point 79
 
@@ -1154,6 +1160,9 @@ func _physics_process(delta: float) -> void:
 		_ghost_arc_shown = false
 
 	if state == GameState.PLAYING and not get_tree().paused:
+		# Point 243: coin magnet radius from upgrade level (+15% pickup radius per level).
+		var _mag_lvl: int = save.get_upgrade_level("magnet")
+		hazard_layer.magnet_radius = float(_mag_lvl) * 24.0 + 32.0 if _mag_lvl > 0 else 0.0
 		hazard_layer.update(delta)      # drives the deterministic room clock
 
 		if is_launched and not settled:
@@ -1340,9 +1349,12 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		portal.vibrate(60)
 	if not save.reduce_motion and not save.reduce_flash:
 		fx_layer.screen_flash(NVConfig.COLORS.white, 0.1, 0.08)
-	# Hitstop: freeze sim 30-60ms on big impacts only.
-	if speed >= 200.0:
-		hitstop_until = now + clampf(speed / 2000.0, 0.03, 0.06)
+	# Point 241: impact squash/stretch on hard hits, scaled by speed (0.85 / 1.15,
+	# recovers in 120 ms). Head hits get a star burst so they read clearly.
+	if speed >= 180.0:
+		ragdoll.squash_impact(speed, is_head)
+		if is_head:
+			fx_layer.star_burst(pos, NVConfig.COLORS.white, 10, 30.0, 260.0, 0.35)
 	_add_shake(4.0)
 	audio.play(_hazard_sound(other_kind), pitch=clampf(speed / 300.0 + float(style_chain) * 0.08, 0.7, 2.0))
 
@@ -1425,11 +1437,13 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 	hazard_layer.time_scale(0.7)
 	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.15
 	_check_goals()
-	# Point 103: +5 CLOSE bonus for razor-close grazes (inside half of near-miss distance).
+	# Point 247: near-miss within 12 px — popup + small combo time refill.
 	var _nm_dist: float = (ragdoll.get_center() - pos).length()
-	if _nm_dist < 11.0:
+	if _nm_dist < 12.0:
 		score += 5
 		fx_layer.damage_number(pos, 5, NVConfig.COLORS.violet, true, label="+5 CLOSE")
+		ui.push_toast("NEAR MISS", "+combo time", NVConfig.COLORS.cyan, "trophy")
+		_combo_meter = clampf(_combo_meter + 15.0, 0.0, 100.0)
 		fx_layer.ring(pos, 16.0, NVConfig.COLORS.violet, 0.15, 2.0)
 	_update_hud()
 
@@ -1474,10 +1488,17 @@ func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	_check_goals()
 	_update_hud()
 
+# Point 243: coin pulled into magnet chain — play a pitch-rising blip per coin.
+func _on_coin_pulled(pos: Vector2, pitch: float) -> void:
+	if not save.reduce_motion:
+		audio.play("tick", pitch=pitch)
+
 func _on_exit_reached() -> void:
 	if state != GameState.PLAYING or exit_reached_this_room:
 		return
 	exit_reached_this_room = true
+	# Point 248: hit-stop micro-freeze (40 ms) on goal clear.
+	hitstop_until = Time.get_ticks_msec() / 1000.0 + 0.04
 	# Point 198: after first room clear, fail-forward checkpoint resets.
 	_checkpoint_pos = Vector2.ZERO
 	# Point 134: room1 cleared — mark reach-saver as done for this attempt.
@@ -1512,6 +1533,44 @@ func _on_exit_reached() -> void:
 		settled = true
 		ragdoll.freeze_at_rest()
 		_clear_room()
+
+# Point 244: landing prediction — ballistic sim of the doll's current velocity under
+# gravity until it reaches floor level, drawn as a faint dot while airborne.
+func _compute_landing_dot() -> void:
+	if not is_launched or settled or ragdoll == null:
+		_landing_dot_alpha = 0.0
+		return
+	var pos: Vector2 = ragdoll.get_center()
+	var vel: Vector2 = ragdoll.get_velocity()
+	var g: float = PHYSICS.gravity * gravity_mult
+	var t: float = 0.0
+	var step: float = 0.06
+	var max_t: float = 2.5
+	var ground: float = float(NVHazardLayer.FLOOR_Y)
+	var hit: Vector2 = pos
+	while t < max_t:
+		pos = pos + vel * step
+		vel = vel + Vector2(0.0, g) * step
+		vel = vel * 0.988  # light drag, matches aim preview
+		t += step
+		if pos.y >= ground:
+			hit = pos
+			break
+	hit = hit.clamp(Vector2(40.0, ground), Vector2(1240.0, ground - 1.0))
+	var d: float = (ragdoll.get_center() - hit).length()
+	# Fade at high speed (harder to read) and when far.
+	var speed: float = ragdoll.get_velocity().length()
+	var fade: float = clampf(1.0 - speed / 1100.0, 0.0, 1.0)
+	_landing_dot_pos = hit
+	_landing_dot_alpha = fade * 0.45
+
+# Point 244: draw the faint landing dot.
+func _draw_landing_dot(sz: Vector2, co: Vector2, zoom: float) -> void:
+	if _landing_dot_alpha <= 0.0:
+		return
+	var sp: Vector2 = center + (_landing_dot_pos - center) * zoom
+	draw_circle(sp, 4.0 * zoom, Color(NVConfig.COLORS.cyan.r, NVConfig.COLORS.cyan.g, NVConfig.COLORS.cyan.b, _landing_dot_alpha))
+	draw_circle(sp, 2.0 * zoom, NVConfig.COLORS.white)
 
 # Point 79: cannon fuse sparks + recoil smoke puff on fire.
 # Point 81: dim the muzzle flash when reduce_flash is on.
@@ -2219,6 +2278,8 @@ func _wipeout(reason: String) -> void:
 		_shield_active = false
 		_shield_until = 0.0
 		var _now: float = Time.get_ticks_msec() / 1000.0
+		# Point 248: hit-stop micro-freeze (40 ms) on shield shatter.
+		hitstop_until = _now + 0.04
 		_slow_mo_until = _now + 2.5
 		hazard_layer.time_scale(0.4)
 		get_tree().time_scale = 0.4
@@ -2969,8 +3030,9 @@ func _unlock(id: String) -> void:
 func _add_shake(amt: float) -> void:
 	if save.reduce_motion:
 		return
-	if save.reduce_shake:
-		amt = clampf(amt * 0.35, 0.0, 4.0)
+	# Point 250: screen shake 0-100% slider controls intensity.
+	var mult: float = save.reduce_shake and clampf(save.shake_level / 100.0, 0.0, 1.0) or 1.0
+	amt = clampf(amt * mult, 0.0, 4.0)
 	shake = maxf(shake, amt)
 
 func _title_data() -> Dictionary:
@@ -3187,6 +3249,13 @@ func _process(delta: float) -> void:
 	# Point 104: combo meter decay (drains ~10 s to zero).
 	if _combo_meter > 0.0:
 		_combo_meter = maxf(_combo_meter - delta * 10.0, 0.0)
+		# Point 246: combo timer tick in the last second (meter drains at 10/s).
+		if _combo_meter < 10.0:
+			_combo_tick_acc += delta
+			if _combo_tick_acc >= 0.12:
+				_combo_tick_acc = 0.0
+				var pitch: float = 1.0 + (10.0 - _combo_meter) * 0.06
+				audio.play("tick", pitch=clampf(pitch, 0.8, 1.7))
 		# Point 186: combo pop decays visibly.
 		if _combo_pop > 0.0:
 			_combo_pop = clampf(_combo_pop - delta * 3.0, 0.0, 1.0)
@@ -3247,8 +3316,11 @@ func _process(delta: float) -> void:
 	if is_launched:
 		var _s_speed: float = ragdoll.get_velocity().length()
 		fx_layer.trail_ribbon_step(ragdoll.get_center(), NVConfig.COLORS.cyan, _s_speed)
-		if _s_speed > 350.0:
+		# Point 242: speed lines above the speed threshold, off in reduced motion.
+		if _s_speed > 350.0 and not save.reduce_motion:
 			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 8, 60.0, NVConfig.COLORS.cyan, 0.12)
+		# Point 244: landing prediction dot while airborne.
+		_compute_landing_dot()
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
@@ -3328,6 +3400,10 @@ func _process(delta: float) -> void:
 		# Zoom breathing: oscillates faster and wider as speed grows.
 		var breath: float = sin(Time.get_ticks_msec() / 1000.0 * (4.0 + speed * 0.002)) * 0.02
 		target_zoom = 1.0 + clampf((speed - 400.0) / 600.0, 0.0, 0.35) + breath * clampf(speed / 1200.0, 0.0, 1.0)
+		# Point 242: FOV kick — subtle 5% zoom-out above the speed threshold
+		# to sell momentum, off in reduced-motion.
+		if speed > 450.0 and not save.reduce_motion:
+			target_zoom *= 0.95
 	else:
 		target_cam = _room_slingshot - Vector2(640.0, 360.0)
 	# Smooth damp.
@@ -3342,9 +3418,10 @@ func _process(delta: float) -> void:
 	if fx_layer != null:
 		fx_layer.set_camera_rect(_view_rect)
 
-	# Cloud / bird animation time.
-	_cloud_time += delta
-	_bird_time += delta
+	# Cloud / bird animation time (paused under reduced motion — point 250).
+	if not save.reduce_motion:
+		_cloud_time += delta
+		_bird_time += delta
 
 func _draw() -> void:
 	var sz: Vector2 = get_viewport_rect().size
@@ -3575,6 +3652,7 @@ func _draw() -> void:
 			draw_rect(Rect2(rp - Vector2(12, 12) * zoom, Vector2(24, 24) * zoom), NVConfig.COLORS["dim"], false, 2.0 * zoom)
 			draw_circle(center + (last_rest_pos + co - center) * zoom, 4.0 * zoom, NVConfig.COLORS["cyan"])
 
+
 		# Slingshot anchor visual (first flick anchor).
 		if state == GameState.PLAYING:
 			draw_circle(center + (_room_slingshot + co - center) * zoom, 10.0 * zoom, NVConfig.COLORS["cyan"])
@@ -3625,6 +3703,8 @@ func _draw() -> void:
 				var f: float = float(s) / 3.0
 				var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
 				draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
+				# Point 244: landing prediction dot while airborne.
+				_draw_landing_dot(sz, co, zoom)
 
 		# Ghost of best endless run (point 46): faint dotted trace of the best path.
 		if save.ghost_enabled and _ghost_path.size() > 0 and state == GameState.PLAYING:
@@ -3781,4 +3861,4 @@ func _on_backup_import() -> void:
 # Point 169 / 170: touch sensitivity slider value changed from the pause screen.
 func _on_touch_sensitivity_changed(value: float) -> void:
 	save.touch_sensitivity = clampf(value, 0.5, 2.0)
-	save.save_data()
+	save.save_data()

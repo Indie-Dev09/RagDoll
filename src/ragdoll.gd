@@ -92,6 +92,11 @@ var _flash_time: float = 0.12
 var _axis: float = 1.0   # torso draw scale along its axis (stretch/squash)
 var _perp: float = 1.0   # torso draw scale across its axis
 var _squash_timer: float = 0.0
+# Point 241: impact squash/stretch — set by squash_impact() on hard hits,
+# recovered over SQUASH_TIME (120 ms) in _physics_process.
+var _impact_axis: float = 1.0
+var _impact_perp: float = 1.0
+var _impact_timer: float = 0.0
 var _pitch: float = 0.0   # Point 175: pitch-up on bounce pad spring
 var _prev_speed: float = 0.0
 # Point 173: ragdoll expression face — neutral / happy / scared / dizzy, drawn in _draw().
@@ -306,6 +311,19 @@ func squash_land(speed: float) -> void:
 	_perp = 1.0 + 0.40 * (1.0 - s)
 	set_expression("scared", 0.3)
 
+# Point 241: impact squash/stretch — compress or stretch the doll on hard impacts,
+# scaled by impact speed (torso axis 0.85 -> 1.15), recovers over SQUASH_TIME.
+# Visual only; never touches physics. Head hits are starred by the caller.
+func squash_impact(speed: float, is_head: bool) -> void:
+	if torso == null:
+		return
+	var s: float = clampf(speed / 700.0, 0.0, 1.0)
+	_impact_axis = 0.85 + 0.30 * s   # 0.85 (soft hit) -> 1.15 (hard hit)
+	_impact_perp = 1.15 - 0.30 * s   # inverse: wide on squash, narrow on stretch
+	_impact_timer = SQUASH_TIME
+	if is_head:
+		set_expression("dizzy", 0.5)
+
 func flash(color: Color, time: float = 0.12) -> void:
 	# Brief tint applied to the drawing until the timer expires.
 	_flash_color = color
@@ -349,7 +367,13 @@ func _physics_process(delta: float) -> void:
 	# Squash on launch/landing, stretch while fast. Visual only, never touches physics.
 	var target_axis: float = 1.0
 	var target_perp: float = 1.0
-	if _squash_timer > 0.0:
+	if _impact_timer > 0.0:
+		# Point 241: impact squash/stretch takes precedence over landing squash.
+		_impact_timer = maxf(_impact_timer - delta, 0.0)
+		var k: float = _impact_timer / SQUASH_TIME
+		target_axis = lerp(1.0, _impact_axis, k)
+		target_perp = lerp(1.0, _impact_perp, k)
+	elif _squash_timer > 0.0:
 		_squash_timer = maxf(_squash_timer - delta, 0.0)
 		var k: float = _squash_timer / SQUASH_TIME
 		target_axis = 0.60 + 0.40 * k

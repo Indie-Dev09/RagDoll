@@ -300,6 +300,11 @@ func _build_streams() -> void:
 	_streams["helmet"] = _stream(MIX_RATE, 0.12, func(t):
 		return (_sin(t, 600.0) + _rng.randf_range(-0.4, 0.4)) * _env(t, 0.12, 45.0)
 	)
+	# Point 246: combo timer tick — short bright click, plays once per second
+	# while the combo meter is in its last second.
+	_streams["tick"] = _stream(MIX_RATE, 0.05, func(t):
+		return (_sin(t, 2400.0) * 0.7 + _sin(t, 3600.0) * 0.5) * _env(t, 0.05, 80.0)
+	)
 	# Wind-rush ambience: breathy noise loop, pitched up with speed.
 	_streams["wind_rush"] = _stream(MIX_RATE, 1.0, func(t):
 		var n: float = _rng.randf_range(-1.0, 1.0)

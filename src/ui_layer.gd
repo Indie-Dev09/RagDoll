@@ -209,6 +209,10 @@ var _sens: float = 1.0
 var _sens_drag: bool = false
 var _sens_track: Rect2 = Rect2()
 var _sens_label_rect: Rect2 = Rect2()
+# Point 250: screen shake slider (0-100%), persisted via save.shake_level.
+var _shake_level: float = 70.0
+var _shake_drag: bool = false
+var _shake_track: Rect2 = Rect2()
 # Draft cards cached for frame-stable drawing.
 var _draft_choices: Array = []
 # Point 203: modifier pick-1-of-2 choice screen (shown by main.gd every 3rd run).
@@ -545,6 +549,7 @@ func show_pause(data: Dictionary = {}) -> void:
 	_motion = data.has("reduce_motion") and data.reduce_motion
 	_high_contrast = data.has("high_contrast") and data.high_contrast
 	_haptics = data.has("haptics") and data.haptics
+	_shake_level = float(save.shake_level)
 	var row: float = cy + 256.0
 	var rw: float = 140.0
 	var rgap: float = 10.0
@@ -573,6 +578,11 @@ func show_pause(data: Dictionary = {}) -> void:
 	add_btn(cx + 140.0, sens_row - 8.0, 120.0, 26.0, "%d%%" % [int(_sens * 100.0)], _noop)
 	# Point 178: tutorial skip / replay — toggles save.tutorial_seen.
 	add_btn(cx + 270.0, sens_row - 8.0, 140.0, 26.0, save.tutorial_seen and "TUTORIAL: OFF" or "TUTORIAL: ON", Callable(self, "_toggle_tutorial"))
+	# Point 250: screen shake slider row (0-100%).
+	var shake_row: float = sens_row + 40.0
+	_shake_track = Rect2(cx - 200.0, shake_row, 400.0, 10.0)
+	add_btn(cx - 260.0, shake_row - 8.0, 120.0, 26.0, "SCREEN SHAKE", _noop)
+	add_btn(cx + 140.0, shake_row - 8.0, 120.0, 26.0, "%d%%" % [int(_shake_level)], _noop)
 	# Point 170: backup export / import via clipboard code string.
 	add_btn(cx - 130.0, sens_row + 40.0, 260.0, 52.0, "EXPORT SAVE", Callable(self, "emit_signal").bind("backup_export_pressed"))
 	add_btn(cx - 130.0, sens_row + 104.0, 260.0, 52.0, "IMPORT SAVE", Callable(self, "emit_signal").bind("backup_import_pressed"))
@@ -814,6 +824,19 @@ func _gui_input(event: InputEvent) -> void:
 		elif event is InputEventMouseMotion and _sens_drag:
 			_set_sens_from_pointer(event.position)
 			return
+		# Point 250: screen shake slider drag (pause screen only).
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			var pos: Vector2 = event.position
+			if _shake_track.has_point(pos):
+				if event.pressed:
+					_shake_drag = true
+					_set_shake_from_pointer(pos)
+				else:
+					_shake_drag = false
+				return
+		elif event is InputEventMouseMotion and _shake_drag:
+			_set_shake_from_pointer(event.position)
+			return
 		elif event is InputEventScreenTouch:
 			var pos: Vector2 = event.position
 			if event.pressed:
@@ -852,6 +875,18 @@ func _set_sens_from_pointer(pos: Vector2) -> void:
 		_sens = value
 		save.touch_sensitivity = value
 		touch_sensitivity_changed.emit(value)
+
+# Point 250: map pointer position on the shake track to [0, 100] and persist.
+func _set_shake_from_pointer(pos: Vector2) -> void:
+	var track: Rect2 = _shake_track
+	if track.has_no_area():
+		return
+	var t: float = clampf((pos.x - track.position.x) / track.size.x, 0.0, 1.0)
+	var value: float = round(lerpf(0.0, 100.0, t))
+	if _shake_level != value:
+		_shake_level = value
+		save.shake_level = int(value)
+		save.save_data()
 
 # Point 169: no-op placeholder for signal-bound buttons that need no action.
 func _noop() -> void:
@@ -1318,6 +1353,17 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	draw_rect(Rect2(rx - bar_w, cy + 80.0, bar_w * clampf(combo_meter / 100.0, 0.0, 1.0), 5.0), combo_color)
 	# Time (daily).
 	var time: float = _hud.has("time") and float(_hud["time"]) or 0.0
+	# Point 246: combo timer ring — drains as the combo meter decays; pulses in the
+	# last second so the player fights to keep the chain alive.
+	var ring_center: Vector2 = Vector2(rx - bar_w + 16.0, cy + 82.5)
+	var ring_r: float = 12.0
+	var ring_pct: float = clampf(combo_meter / 100.0, 0.0, 1.0)
+	var ring_alpha: float = 1.0
+	var ring_color: Color = combo_color
+	if combo_meter > 0.0 and combo_meter < 12.0:
+		ring_alpha = 0.45 + 0.45 * sin(time * 10.0)
+		ring_color = RED
+	draw_arc(ring_center, ring_r, 2.0, -TAU * 0.25, -TAU * 0.25 + TAU * ring_pct, Color(ring_color.r, ring_color.g, ring_color.b, ring_alpha * 0.9))
 	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 144.0), right=true)
 	# Point 129: room timer vs best pace (green ahead of best, red behind).
 	var room_timer: float = _hud.has("room_timer") and float(_hud["room_timer"]) or 0.0
@@ -1571,6 +1617,17 @@ func _draw_pause(sz: Vector2) -> void:
 		var handle: Rect2 = Rect2(hx - 8.0, track.position.y - 6.0, 16.0, 22.0)
 		draw_rect(handle, TEXT, true, 4.0)
 		draw_rect(handle, CYAN, false, 2.0)
+	# Point 250: screen shake slider — track, fill, handle.
+	var shake_track: Rect2 = _shake_track
+	if not shake_track.has_no_area():
+		draw_rect(shake_track, SLATE, true, 4.0)
+		var fill_w: float = clampf(_shake_level / 100.0, 0.0, 1.0) * shake_track.size.x
+		var fill: Rect2 = Rect2(shake_track.position.x, shake_track.position.y, fill_w, shake_track.size.y)
+		draw_rect(fill, NVConfig.COLORS.violet, true, 4.0)
+		var hx: float = shake_track.position.x + fill_w
+		var handle: Rect2 = Rect2(hx - 8.0, shake_track.position.y - 6.0, 16.0, 22.0)
+		draw_rect(handle, TEXT, true, 4.0)
+		draw_rect(handle, NVConfig.COLORS.violet, false, 2.0)
 
 func _draw_shop(sz: Vector2) -> void:
 	var cx: float = CENTER_X
