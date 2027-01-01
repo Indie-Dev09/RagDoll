@@ -48,6 +48,12 @@ signal high_contrast_pressed()
 signal haptics_pressed()
 # Point 128: undo button on the gameplay HUD.
 signal undo_pressed()
+# Point 204: bank-or-risk combo — lock bonus coins before a wipeout.
+signal bank_pressed()
+# Point 209: rewarded continue — resume an endless run from the last checkpoint.
+signal run_continue_pressed()
+# Point 203: pick-1-of-2 free modifier offer every 3rd run.
+signal modifier_chosen(id: String)
 # Point 146: daily bonus chest on title.
 signal daily_bonus_pressed()
 # Point 142: coach mark completed by player action.
@@ -173,6 +179,9 @@ var _undo_available: bool = false
 # Point 126/127: pause toggle mirrors.
 # Point 128: index of the undo button in _btns (set by show_gameplay).
 var _undo_btn_idx: int = -1
+# Point 204: bank-or-risk combo button index + enabled state.
+var _bank_btn_idx: int = -1
+var _bank_available: bool = false
 var _motion: bool = false
 var _high_contrast: bool = false
 var _haptics: bool = false
@@ -198,6 +207,9 @@ var _sens_track: Rect2 = Rect2()
 var _sens_label_rect: Rect2 = Rect2()
 # Draft cards cached for frame-stable drawing.
 var _draft_choices: Array = []
+# Point 203: modifier pick-1-of-2 choice screen (shown by main.gd every 3rd run).
+var _choice_a: Dictionary = {}
+var _choice_b: Dictionary = {}
 # Shop data cache for frame-stable drawing.
 var _shop: Dictionary = {}
 
@@ -300,6 +312,11 @@ func show_gameplay() -> void:
 	# Live only while this room's pre-flick snapshot exists (dead otherwise).
 	_undo_btn_idx = _btns.size()
 	add_btn(SAFE_LEFT, 664.0, 110.0, 44.0, "UNDO", undo_pressed)
+	# Point 204: bank-or-risk combo — lock bonus coins before a wipeout.
+	# Enabled via set_bank_available() when the combo reaches x5. Starts dead.
+	_bank_btn_idx = _btns.size()
+	add_btn(SAFE_LEFT, 108.0, 110.0, 44.0, "BANK", bank_pressed)
+	set_bank_available(false)
 
 func set_hud(hud: Dictionary) -> void:
 	# Update HUD labels. Called from main.gd each frame; labels drawn in _draw().
@@ -325,7 +342,73 @@ func set_undo_available(available: bool) -> void:
 		b.dead = not available
 		b.label = available and "UNDO" or "UNDO --"
 
+# Point 204: enable/disable the on-screen BANK button when the combo reaches x5.
+func set_bank_available(available: bool) -> void:
+	_bank_available = bool(available)
+	if _bank_btn_idx >= 0 and _bank_btn_idx < _btns.size():
+		var b: Dictionary = _btns[_bank_btn_idx]
+		b.dead = not available
+		b.label = available and "BANK" or "BANK --"
+
+# Point 203: show a pick-1-of-2 modifier choice screen (pauses the timer in main.gd).
+func show_modifier_choice(a: Dictionary, b: Dictionary) -> void:
+	screen_name = "modifier"
+	clear_btns()
+	_choice_a = a.duplicate()
+	_choice_b = b.duplicate()
+	var card_w: float = 500.0
+	var card_h: float = 250.0
+	var gap: float = 40.0
+	var total_w: float = card_w * 2.0 + gap
+	var start_x: float = (1280.0 - total_w) / 2.0
+	var cy: float = CENTER_Y - 30.0
+	var _a_name: String = String(_choice_a.has("name") and _choice_a.name or "MODIFIER A")
+	var _b_name: String = String(_choice_b.has("name") and _choice_b.name or "MODIFIER B")
+	add_btn(start_x, cy, card_w, card_h, _a_name, Callable(self, "_on_modifier_chosen_a").bind(_choice_a.has("id") and String(_choice_a.id) or ""))
+	add_btn(start_x + card_w + gap, cy, card_w, card_h, _b_name, Callable(self, "_on_modifier_chosen_b").bind(_choice_b.has("id") and String(_choice_b.id) or ""))
+	var _back_x: float = SAFE_LEFT
+	add_btn(_back_x, 664.0, 110.0, 44.0, "SKIP", Callable(self, "_on_modifier_chosen_skip"))
+
 var _hud: Dictionary = {}
+
+# Point 203: modifier choice handlers — emit the chosen id so main.gd applies it one run only.
+func _on_modifier_chosen_a(id: String) -> void:
+	modifier_chosen.emit(id)
+
+func _on_modifier_chosen_b(id: String) -> void:
+	modifier_chosen.emit(id)
+
+# Point 203: skip the offer — no modifier, run proceeds normally.
+func _on_modifier_chosen_skip() -> void:
+	modifier_chosen.emit("")
+
+# Point 203: draw the modifier pick-1-of-2 choice screen.
+func _draw_modifier(sz: Vector2) -> void:
+	var cx: float = CENTER_X
+	draw_text("CHOOSE ONE MODIFIER", GOLD, 34.0, Vector2(cx, 150.0), center=true)
+	draw_text("One free modifier for the NEXT run only.", DIM, 20.0, Vector2(cx, 186.0), center=true)
+	var card_w: float = 500.0
+	var gap: float = 40.0
+	var total_w: float = card_w * 2.0 + gap
+	var start_x: float = (1280.0 - total_w) / 2.0
+	var cy: float = CENTER_Y + 60.0
+	var _ax: float = start_x
+	draw_rect(Rect2(_ax, cy - 90.0, card_w, 200.0), PANEL, true, 10.0)
+	var _ac: Color = CYAN
+	if _choice_a.has("color"):
+		_ac = _choice_a["color"]
+	draw_rect(Rect2(_ax, cy - 90.0, card_w, 200.0), _ac, false, 2.0)
+	draw_text(String(_choice_a.has("name") and _choice_a.name or "A"), TEXT, 28.0, Vector2(_ax + card_w * 0.5, cy - 50.0), center=true)
+	draw_text(String(_choice_a.has("desc") and _choice_a.desc or ""), DIM, 18.0, Vector2(_ax + card_w * 0.5, cy - 10.0), center=true)
+	var _bx: float = start_x + card_w + gap
+	draw_rect(Rect2(_bx, cy - 90.0, card_w, 200.0), PANEL, true, 10.0)
+	var _bc: Color = CYAN
+	if _choice_b.has("color"):
+		_bc = _choice_b["color"]
+	draw_rect(Rect2(_bx, cy - 90.0, card_w, 200.0), _bc, false, 2.0)
+	draw_text(String(_choice_b.has("name") and _choice_b.name or "B"), TEXT, 28.0, Vector2(_bx + card_w * 0.5, cy - 50.0), center=true)
+	draw_text(String(_choice_b.has("desc") and _choice_b.desc or ""), DIM, 18.0, Vector2(_bx + card_w * 0.5, cy - 10.0), center=true)
+
 var _last_over_data: Dictionary = {}
 # Point 105: room variety tags for the progress map dots.
 var _map_tags: Array = []
@@ -412,13 +495,19 @@ func show_game_over(data: Dictionary) -> void:
 			add_btn(sx + (sw + 16.0) * 2.0, by, sw, 52.0, "😞 CONFUSING", Callable(self, "_on_exit_survey").bind("confusing"))
 		else:
 			add_btn(cx - 130.0, by, 260.0, 60.0, "PLAY AGAIN", retry_pressed)
-	add_btn(cx - 110.0, by + 76.0, 220.0, 52.0, "SHOP", shop_pressed)
-	add_btn(cx - 110.0, by + 140.0, 220.0, 52.0, "TITLE", title_pressed)
-	# Point 137: rewarded double-coins button — once per run, supported-guarded.
+	var _oy: float = by + 76.0
+	if data.has("continue_ok") and data.continue_ok:
+		add_btn(cx - 130.0, _oy, 260.0, 60.0, "CONTINUE (AD)", run_continue_pressed)
+		_oy += 76.0
+	add_btn(cx - 110.0, _oy, 220.0, 52.0, "SHOP", shop_pressed)
+	add_btn(cx - 110.0, _oy + 64.0, 220.0, 52.0, "TITLE", title_pressed)
+	# Point 137/208: rewarded double-coins button — once per run, supported-guarded.
+	var _dy: float = _oy + 140.0
 	if data.has("double_coins_ok") and data.double_coins_ok:
-		add_btn(cx - 110.0, by + 204.0, 220.0, 52.0, "DOUBLE COINS", double_coins_pressed)
+		add_btn(cx - 110.0, _dy, 220.0, 52.0, "DOUBLE COINS", double_coins_pressed)
+		_dy += 64.0
 	# Point 158: share score — copy seed+score to clipboard.
-	add_btn(cx - 110.0, by + 268.0, 220.0, 52.0, "SHARE SCORE", share_pressed)
+	add_btn(cx - 110.0, _dy, 220.0, 52.0, "SHARE SCORE", share_pressed)
 
 func show_pause(data: Dictionary = {}) -> void:
 	screen_name = "pause"
@@ -721,6 +810,16 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 	if not event.pressed or _ad_busy:
 		return
 	var kc: int = event.key_code
+	if screen_name == "modifier":
+		if kc == KEY_1:
+			modifier_chosen.emit(_choice_a.has("id") and String(_choice_a.id) or "")
+			return
+		if kc == KEY_2:
+			modifier_chosen.emit(_choice_b.has("id") and String(_choice_b.id) or "")
+			return
+		if kc == KEY_ESCAPE or kc == KEY_RETURN:
+			modifier_chosen.emit("")
+			return
 	if kc >= KEY_1 and kc <= KEY_4:
 		var idx: int = kc - KEY_1
 		emit_signal("card_chosen", idx)
@@ -845,6 +944,8 @@ func _draw() -> void:
 		_draw_shop(sz)
 	elif s == "map":
 		_draw_map(sz)
+	elif s == "modifier":
+		_draw_modifier(sz)
 	# Transient overlays (drawn on top of any screen).
 	_draw_banner(sz)
 	_draw_hint(sz)
@@ -1286,6 +1387,17 @@ func _draw_gameover(sz: Vector2) -> void:
 	if endless:
 		var dist_m: int = int(floor(float(_last_over_data.has("distance") and _last_over_data["distance"] or 0.0) / 100.0))
 		draw_text("DIST  %dm" % [dist_m], GOLD, 28.0, Vector2(cx - 250.0, stats_y + 80.0))
+		# Point 202: near-best tease — distance vs best as a filled bar.
+		var _best_dist: int = int(save.best_distance)
+		if _best_dist > 0:
+			var _pct: float = clampf(float(dist_m) / float(max(1, _best_dist)), 0.0, 1.0)
+			var _bx: float = cx - 250.0
+			var _by: float = stats_y + 112.0
+			var _bw: float = 340.0
+			draw_text("BEST %dm" % [_best_dist], DIM, 18.0, Vector2(_bx, _by))
+			draw_rect(Rect2(_bx, _by + 20.0, _bw, 8.0), SLATE)
+			draw_rect(Rect2(_bx, _by + 20.0, _bw * _pct, 8.0), GOLD)
+			draw_text("%d%% of best" % [int(_pct * 100.0)], DIM, 15.0, Vector2(_bx + _bw * 0.5, _by + 36.0), center=true)
 	if daily and daily_streak > 0:
 		draw_text("DAILY STREAK: %d" % [daily_streak], CYAN, 20.0, Vector2(cx + 190.0, stats_y + 80.0))
 	if is_new_best:

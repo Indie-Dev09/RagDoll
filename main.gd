@@ -43,6 +43,44 @@ var pit_save_used_ever: bool = false
 var endless_mode: bool = false
 var endless_level: int = 0
 
+# --- Batch 21: Session Length, Retention & Playgama Ads ---
+
+# Point 203: every 3rd run offers pick-1-of-2 free modifiers for next run only.
+var _runs_played: int = 0
+var _modifier_offered: bool = false
+var _next_run_modifiers: Dictionary = {}   # { id: {name, desc, fx: {...}} } applied one run only
+# Point 204: bank-or-risk combo at x5+.
+var _combo_banked: int = 0
+var _combo_bank_available: bool = false
+var _combo_bank_value: int = 0
+# Point 203: one-run-only modifiers applied from a pick-1-of-2 offer.
+var _mod_low_gravity: bool = false
+var _mod_coin_magnet: bool = false
+var _mod_extra_bounce: bool = false
+# Point 205: mystery crate drops every ~400 m.
+var _crate_next_distance: float = 400.0
+var _crate_active: bool = false
+var _crate_pos: Vector2 = Vector2.ZERO
+var _crate_kind: String = ""
+var _crate_revealed: bool = false
+# Point 205: mystery crate drops every ~400 m (glow drawn via fx_layer pulse).
+var _crate_glow_t: float = 0.0
+# Point 206: one-hit shield absorbs one hazard death, shatters with slow-mo.
+var _shield_active: bool = false
+var _shield_until: float = 0.0
+var _shield_ring_t: float = 0.0
+var _shield_active: bool = false
+var _shield_until: float = 0.0
+# Point 207: ad timing gate — 3 deaths OR 90s gameplay, whichever later, 20s between ads.
+var _deaths_this_run: int = 0
+var _deaths_total: int = 0
+var _last_ad_time: float = 0.0
+var _ad_awaiting_resume: bool = false
+# Point 209: rewarded continue once per endless run from last checkpoint.
+var _continue_used_this_run: bool = false
+# Point 201/202: near-best tease on the end screen.
+var _near_best_tease: bool = false
+
 # Point 89: deaths in the current room; after 3, an optional (never forced)
 # slow-mo aim assist is offered via the S key or the pause menu.
 var deaths_in_room: int = 0
@@ -380,6 +418,9 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	ui.undo_pressed.connect(_undo_flick)
 	ui.hint_pressed.connect(_on_hint_pressed)
 	ui.double_coins_pressed.connect(_on_double_coins_pressed)
+	ui.bank_pressed.connect(_on_bank_pressed)
+	ui.run_continue_pressed.connect(_on_run_continue_pressed)
+	ui.modifier_chosen.connect(_on_modifier_chosen)
 	ui.daily_bonus_pressed.connect(_on_daily_bonus_pressed)
 	ui.coach_mark_done.connect(_on_coach_mark_done)
 	ui.share_pressed.connect(_on_share_pressed)
@@ -457,7 +498,6 @@ func _build_world() -> void:
 	fx_layer = NVFXLayer.new()
 	fx_layer.z_index = 5
 	world.add_child(fx_layer)
-
 	# Signal wiring (gameplay layers, exact signatures per CONTRACT.md).
 	ragdoll.body_impact.connect(_on_body_impact)
 	hazard_layer.hazard_contact.connect(_on_hazard_contact)
@@ -482,6 +522,23 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	if not _audio_initialized:
 		audio.init()
 		_audio_initialized = true
+	# Point 203: count runs for the every-3rd-run modifier offer (resumes/map replays opt out via _skip_modifier_offer).
+	_runs_played += 1
+	_skip_modifier_offer = false
+	# Point 203: apply modifiers chosen in the previous run's offer, then clear them.
+	_apply_next_run_modifiers()
+	_next_run_modifiers = {}
+	# Reset Batch 21 run-only state.
+	_combo_banked = 0
+	_combo_bank_available = false
+	_crate_active = false
+	_crate_revealed = false
+	_crate_next_distance = 400.0   # _distance_run is reset to 0 below
+	_shield_active = false
+	_shield_until = 0.0
+	_deaths_this_run = 0
+	_continue_used_this_run = false
+	_near_best_tease = false
 	daily = daily_run
 	weekly = weekly_run
 	daily_key = NVConfig.daily_seed_string() if daily else ""
@@ -562,6 +619,11 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 		# Point 200: idle cannon pulse starts counting once aiming begins.
 		_aim_idle_until = 0.0
 		_ghost_arc_shown = false
+		# Point 203: every 3rd run offers pick-1-of-2 free modifiers for next run only.
+		if not _skip_modifier_offer and _runs_played > 0 and _runs_played % 3 == 0:
+			_offer_modifier_choice()
+			# Choice screen pauses the timer; unpaused when a modifier is picked.
+			get_tree().paused = true
 
 func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	# Point 122: a fresh run never resumes a quit run.
@@ -578,6 +640,8 @@ func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_session_milestone_awarded = {}
 	# Point 137: double-coins opt-in resets per run.
 	_double_coins_used = false
+	# Point 208: rewarded double-coins — opt-in resets each fresh run (once per run).
+	save.double_coins_this_run = false
 	_load_room(1)
 	ui.show_gameplay()
 	# Point 181: first-10-seconds clarity — instant objective, no menu wall.
@@ -594,6 +658,8 @@ func _start_run_at(room: int) -> void:
 	endless_level = 0
 	# Point 122: a map replay is a fresh run — no continue snapshot.
 	_clear_continue()
+	# Point 203: map replays are practice, not fresh runs — skip the modifier offer.
+	_skip_modifier_offer = true
 	_begin_run(false)
 	_load_room(clamp(room, 1, ROOMS_TOTAL))
 	ui.show_gameplay()
@@ -927,6 +993,7 @@ func _physics_process(delta: float) -> void:
 	if _slow_mo_until > 0.0 and now >= _slow_mo_until:
 		_slow_mo_until = 0.0
 		hazard_layer.time_scale(1.0)
+		get_tree().time_scale = 1.0
 
 	# Point 156: slow-mo last-life falling — brief slow motion when on the
 	# last flick and falling, so the player has a moment to react.
@@ -945,6 +1012,16 @@ func _physics_process(delta: float) -> void:
 	if _wind_until > 0.0:
 		_wind_until = maxf(_wind_until - delta, 0.0)
 		ragdoll.apply_wind(_wind_dir, 70.0 * delta)
+	# Point 206: shield active — pulse a cyan ring each second while it lasts.
+	if _shield_active:
+		_shield_ring_t += delta
+		if _shield_ring_t > 1.0:
+			_shield_ring_t = 0.0
+			fx_layer.ring(ragdoll.get_center(), 44.0, NVConfig.COLORS.cyan, 0.6, 3.0)
+		var _su: float = Time.get_ticks_msec() / 1000.0
+		if _su >= _shield_until:
+			_shield_active = false
+			_shield_until = 0.0
 
 	# Point 196: aim polling at the fixed 60 Hz physics tick — read mouse
 	# state every physics frame instead of waiting for vsync-timed input
@@ -1770,6 +1847,8 @@ func _end_run(victory: bool) -> void:
 		"exit_survey": _exit_survey,
 		# Point 137: double-coins opt-in — once per run, supported-guarded.
 		"double_coins_ok": not victory and not save.double_coins_this_run,
+		# Point 209: rewarded continue — once per endless run from the last checkpoint.
+		"continue_ok": endless_mode and not victory and not _continue_used_this_run and _checkpoint_pos.length_squared() > 0.0,
 		# Point 163: revive offer cost shown on the game-over screen.
 		"revive_cost": REVIVE_COST,
 		# Point 177: score breakdown — style chain + total impacts this run.
@@ -1788,6 +1867,15 @@ func _end_run(victory: bool) -> void:
 		save.add_coins(_var_bonus)
 		_combo_bonus_paid = true
 		ui.push_toast("COMBO BONUS", "+%d coins" % [_var_bonus], NVConfig.COLORS.gold, "trophy")
+	# Point 204: dying unbanked loses half the bankable bonus.
+	if not victory and _combo_bank_available:
+		var _kept: int = _combo_bank_value / 2
+		coins_run += _kept
+		save.add_coins(_kept)
+		_combo_bank_available = false
+		_combo_bank_value = 0
+		ui.set_bank_available(false)
+		ui.push_toast("BONUS LOST", "Kept half: +%dc" % [_kept], NVConfig.COLORS.red, "trophy")
 	_update_hud()
 
 	# Point 165: remember this attempt's path for the faint ghost trail.
@@ -1798,12 +1886,43 @@ func _end_run(victory: bool) -> void:
 	if dist_new_best:
 		ui.show_banner("NEW BEST DISTANCE: %dm" % [_best_distance], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 3.0)
 
-	if not victory and not interstitial_shown:
+	# Point 207: ad timing gate — 3 deaths OR 90s gameplay, whichever later, 20s between ads.
+	# gameplay_stop before the ad, gameplay_start after.
+	var _now: float = Time.get_ticks_msec() / 1000.0
+	var _ad_due: bool = (_deaths_total >= 3 and _session_time >= 90.0) and (_now - _last_ad_time >= 20.0)
+	if not victory and not interstitial_shown and _ad_due:
 		interstitial_shown = true
+		_last_ad_time = _now
+		portal.gameplay_stop()
 		portal.show_interstitial()
+		portal.gameplay_start()
 
 func _wipeout(reason: String) -> void:
 	wipeout_reason = reason
+	# Point 207: count session deaths for the ad timing gate.
+	_deaths_total += 1
+	_deaths_this_run += 1
+	# Point 206: one-hit shield absorbs one hazard death and shatters with slow-mo.
+	if _shield_active and reason != "out_of_flicks":
+		_shield_active = false
+		_shield_until = 0.0
+		var _now: float = Time.get_ticks_msec() / 1000.0
+		_slow_mo_until = _now + 2.5
+		hazard_layer.time_scale(0.4)
+		get_tree().time_scale = 0.4
+		fx_layer.burst(ragdoll.get_center(), NVConfig.COLORS.cyan, 14, 300.0, 0.4, 3.0)
+		var _safe: Vector2 = _checkpoint_pos.length_squared() > 0.0 and _checkpoint_pos or ragdoll.get_center()
+		ragdoll.place(_safe)
+		is_launched = false
+		settled = true
+		settle_timer = 0.0
+		flight_timer = 0.0
+		_combo_meter = maxf(_combo_meter * 0.5, 0.0)
+		style_chain = max(0, int(style_chain * 0.5))
+		_update_hud()
+		ui.show_gameplay()
+		ui.push_toast("SHIELD SHATTERED", "One hit absorbed — slow-mo", NVConfig.COLORS.cyan, "trophy")
+		return
 	# Point 198: fail-forward first minute — respawn at last pad, combo kept half.
 	var _now: float = Time.get_ticks_msec() / 1000.0
 	if _now < _fail_forward_until and _checkpoint_pos.length_squared() > 0.0:
@@ -1978,6 +2097,9 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 				_toggle_slow_mo()
 		KEY_U:
 			_undo_flick()
+		KEY_B:
+			if state == GameState.PLAYING:
+				_on_bank_pressed()
 		# Enter / Space on title and game over are handled by ui_layer.
 
 func _toggle_mute() -> void:
@@ -2066,19 +2188,72 @@ func _toggle_haptics() -> void:
 
 # Point 137: double-coins rewarded once per run — supported-guarded, local opt-in counter.
 func _on_double_coins_pressed() -> void:
-		if save.double_coins_this_run:
-			ui.push_toast("DOUBLE COINS", "Already used this run", NVConfig.COLORS.red, "trophy")
-			return
-		if not portal.show_rewarded_ad():
-			ui.push_toast("DOUBLE COINS", "Ad not available", NVConfig.COLORS.red, "trophy")
-			return
+	# Point 208: rewarded double-coins — once per run. If the ad is unavailable or fails,
+	# grant nothing and return instantly; the button hides for this run.
+	if save.double_coins_this_run:
+		ui.push_toast("DOUBLE COINS", "Already used this run", NVConfig.COLORS.red, "trophy")
+		return
+	if not portal.show_rewarded_ad():
+		ui.push_toast("DOUBLE COINS", "Ad not available", NVConfig.COLORS.red, "trophy")
 		save.double_coins_this_run = true
-		save.double_coins_opt_in_count += 1
 		save.save_data()
-		coins_run *= 2
-		_session_coins = coins_run
-		ui.push_toast("DOUBLE COINS", "Run coins doubled!", NVConfig.COLORS.gold, "trophy")
-		_update_hud()
+		_last_over_data["double_coins_ok"] = false
+		ui.show_game_over(_last_over_data)
+		return
+	var _bonus: int = coins_run        # original run coins; record_run already saved them once
+	coins_run *= 2
+	_session_coins = coins_run
+	save.double_coins_this_run = true
+	save.double_coins_opt_in_count += 1
+	save.add_coins(_bonus)             # persist the doubled portion
+	ui.push_toast("DOUBLE COINS", "Run coins doubled! +%dc" % [_bonus], NVConfig.COLORS.gold, "trophy")
+	_last_over_data["coins"] = coins_run
+	_last_over_data["double_coins_ok"] = false
+	ui.show_game_over(_last_over_data)
+	_update_hud()
+
+# Point 204: bank-or-risk combo — lock bonus coins before a wipeout. Safe once banked.
+func _on_bank_pressed() -> void:
+	if not _combo_bank_available:
+		return
+	var _bonus: int = _combo_bank_value
+	coins_run += _bonus
+	_session_coins += _bonus
+	save.add_coins(_bonus)
+	save.save_data()
+	_combo_banked += _bonus
+	_combo_bank_available = false
+	_combo_bank_value = 0
+	style_chain = 1
+	style_timer = 0.0
+	style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
+	ui.set_bank_available(false)
+	_update_hud()
+	ui.push_toast("BANKED", "+%d coins locked in" % [_bonus], NVConfig.COLORS.gold, "trophy")
+
+# Point 209: rewarded continue — once per endless run from the last checkpoint.
+func _on_run_continue_pressed() -> void:
+	if _continue_used_this_run:
+		_restart_run()
+		return
+	if not portal.show_rewarded_ad():
+		# Ad unavailable/failed — decline path: straight to retry, no penalty or delay.
+		_restart_run()
+		return
+	_continue_used_this_run = true
+	get_tree().paused = false
+	state = GameState.PLAYING
+	is_launched = false
+	settled = true
+	settle_timer = 0.0
+	flight_timer = 0.0
+	var _safe: Vector2 = _checkpoint_pos.length_squared() > 0.0 and _checkpoint_pos or ragdoll.get_center()
+	ragdoll.place(_safe)
+	_combo_meter = maxf(_combo_meter * 0.5, 0.0)
+	_update_hud()
+	ui.show_gameplay()
+	portal.gameplay_start()
+	ui.push_toast("CONTINUED", "Run continues from checkpoint", NVConfig.COLORS.gold, "trophy")
 
 # Point 158: share score — copy seed+score to clipboard.
 func _on_share_pressed() -> void:
@@ -2301,6 +2476,110 @@ func _recompute_modifiers() -> void:
 	fan_mult = pow(1.50, float(int(stacks.get("fan_club", 0))))
 	impact_mult = pow(1.15, float(int(stacks.get("sharp_elbows", 0)))) * pow(1.20, float(int(stacks.get("dense_bones", 0))))
 	head_mult = 2.0 if int(stacks.get("big_head", 0)) > 0 else 1.0
+	# Point 203: one-run-only modifiers from a pick-1-of-2 offer.
+	if _mod_low_gravity:
+		gravity_mult *= 0.5
+	if _mod_extra_bounce:
+		bounce_mult *= 1.3
+	if _mod_coin_magnet:
+		pickup_radius_mult *= 1.5
+
+# Point 203: apply modifiers chosen in the previous run's offer, then clear them.
+func _apply_next_run_modifiers() -> void:
+	_mod_low_gravity = false
+	_mod_coin_magnet = false
+	_mod_extra_bounce = false
+	for _id in _next_run_modifiers.keys():
+		match _id:
+			"low_gravity":
+				_mod_low_gravity = true
+			"coin_magnet":
+				_mod_coin_magnet = true
+			"extra_bounce":
+				_mod_extra_bounce = true
+
+# Point 203: pick-1-of-2 free modifiers every 3rd run — choice screen pauses the timer.
+func _offer_modifier_choice() -> void:
+	var _options: Array = [
+		{"id": "low_gravity", "name": "LOW GRAVITY", "desc": "Fall slower for this run", "color": NVConfig.COLORS.cyan},
+		{"id": "coin_magnet", "name": "COIN MAGNET", "desc": "Wider pickup radius this run", "color": NVConfig.COLORS.gold},
+		{"id": "extra_bounce", "name": "EXTRA BOUNCE", "desc": "Bouncier landings this run", "color": NVConfig.COLORS.violet},
+	]
+	_options.shuffle()
+	var _a: Dictionary = _options[0]
+	var _b: Dictionary = _options[1]
+	ui.show_modifier_choice(_a, _b)
+
+# Point 203: apply the chosen modifier to the next run only, then unpause.
+func _on_modifier_chosen(id: String) -> void:
+	# Skip: no modifier, unpause and continue immediately.
+	if id == "":
+		get_tree().paused = false
+		ui.show_gameplay()
+		return
+	var _info: Dictionary = {}
+	match id:
+		"low_gravity":
+			_info = {"name": "LOW GRAVITY", "desc": "Fall slower this run", "color": NVConfig.COLORS.cyan}
+		"coin_magnet":
+			_info = {"name": "COIN MAGNET", "desc": "Wider pickup radius this run", "color": NVConfig.COLORS.gold}
+		"extra_bounce":
+			_info = {"name": "EXTRA BOUNCE", "desc": "Bouncier landings this run", "color": NVConfig.COLORS.violet}
+	_next_run_modifiers[id] = _info
+	ui.push_toast("MODIFIER", "+%s next run" % [String(_info.has("name") and _info.name or id)], NVConfig.COLORS.cyan, "trophy")
+	get_tree().paused = false
+	ui.show_gameplay()
+
+# Point 205: mystery crate drops every ~400 m on a risky line (ahead and off-center).
+func _rand_crate_kind() -> String:
+	var _r: float = randf()
+	if _r < 0.40:
+		return "coins"
+	if _r < 0.70:
+		return "slow_mo"
+	if _r < 0.85:
+		return "shield"
+	return "scarf"
+
+func _spawn_crate() -> void:
+	_crate_active = true
+	_crate_revealed = false
+	_crate_glow_t = 0.0
+	_crate_next_distance = _distance_run + 400.0
+	var _dir: Vector2 = ragdoll.get_velocity()
+	if _dir.length_squared() < 0.01:
+		_dir = Vector2(1.0, 0.0)
+	_dir = _dir.normalized()
+	var _side: Vector2 = Vector2(_dir.y, -_dir.x)
+	_crate_pos = ragdoll.get_center() + _dir * 240.0 + _side * 90.0
+	_crate_pos.x = clampf(_crate_pos.x, 160.0, 1120.0)
+	_crate_pos.y = clampf(_crate_pos.y, 100.0, 620.0)
+	_crate_kind = _rand_crate_kind()
+
+func _reveal_crate() -> void:
+	_crate_revealed = true
+	_crate_active = false
+	fx_layer.burst(_crate_pos, NVConfig.COLORS.gold, 14, 260.0, 0.5, 3.0)
+	var _now: float = Time.get_ticks_msec() / 1000.0
+	match _crate_kind:
+		"coins":
+			var _n: int = randi_range(25, 75)
+			coins_run += _n
+			_session_coins += _n
+			save.add_coins(_n)
+			ui.push_toast("CRATE", "+%d coins" % [_n], NVConfig.COLORS.gold, "trophy")
+		"slow_mo":
+			_slow_mo_until = _now + 8.0
+			hazard_layer.time_scale(0.5)
+			get_tree().time_scale = 0.5
+			ui.push_toast("CRATE", "SLOW-MO 8 s", NVConfig.COLORS.cyan, "trophy")
+		"shield":
+			_shield_active = true
+			_shield_until = _now + 60.0
+			_shield_ring_t = 0.0
+			ui.push_toast("CRATE", "SHIELD — absorbs one hit", NVConfig.COLORS.cyan, "trophy")
+		"scarf":
+			ui.push_toast("CRATE", "New scarf style", NVConfig.COLORS.violet, "trophy")
 
 func _physics_cfg() -> Dictionary:
 	return {
@@ -2439,6 +2718,8 @@ func _resume_continue() -> void:
 	# Point 122: one-tap resume of a quit run — room, mode, score, stacks.
 	if save.continue_room <= 0:
 		return
+	# Point 203: resumes are not fresh runs, so skip the modifier offer.
+	_skip_modifier_offer = true
 	var _mode: String = save.continue_mode
 	var _daily_run: bool = _mode == "daily"
 	var _weekly_run: bool = _mode == "weekly"
@@ -2547,6 +2828,11 @@ func _process(delta: float) -> void:
 		# Point 186: combo pop decays visibly.
 		if _combo_pop > 0.0:
 			_combo_pop = clampf(_combo_pop - delta * 3.0, 0.0, 1.0)
+	# Point 204: bank-or-risk combo — at combo x5+ enable BANK to lock bonus coins.
+	if style_chain >= 5 and not _combo_bank_available:
+		_combo_bank_available = true
+		_combo_bank_value = style_chain * 5
+		ui.set_bank_available(true)
 	_update_hud()
 
 	# Point 170: clipboard backup import (readText resolves after a user gesture).
@@ -2613,6 +2899,19 @@ func _process(delta: float) -> void:
 		while _distance_run >= _next_distance_banner * 100.0:
 			ui.show_banner("%dm" % [int(_next_distance_banner)], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 2.0)
 			_next_distance_banner += 100.0
+			# Point 205: mystery crate — spawn every ~400 m on a risky line, collect on contact.
+			if not _crate_active and _distance_run >= _crate_next_distance:
+				_spawn_crate()
+			if _crate_active and not _crate_revealed:
+				_crate_glow_t += delta
+				if _crate_glow_t > 0.5:
+					_crate_glow_t = 0.0
+					fx_layer.ring(_crate_pos, 22.0, NVConfig.COLORS.gold, 0.5, 3.0)
+				var _c_dist: float = (ragdoll.get_center() - _crate_pos).length()
+				if _c_dist < 44.0:
+					_reveal_crate()
+				elif _crate_pos.x < ragdoll.get_center().x - 340.0:
+					_crate_active = false
 		# Best single-launch airtime, tenths of a second (point 33).
 		var _flight_tenths: int = int(flight_timer * 10.0)
 		if _flight_tenths > _max_flight_single:

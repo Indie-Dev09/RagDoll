@@ -380,8 +380,10 @@ static func generate(seed_value: int, room_index: int) -> Dictionary:
 # --- Endless mode difficulty scaling (rooms 9+) ---
 
 static func _apply_endless_scaling(hazards: Array, endless_level: int, rng: RandomNumberGenerator) -> Array:
-	var speed_mult: float = 1.0 + 0.2 * float(endless_level)
-	var period_mult: float = 1.0 / (1.0 + 0.15 * float(endless_level))
+	var speed_mult: float = 1.0 + 0.3 * float(endless_level)
+	var period_mult: float = 1.0 / (1.0 + 0.2 * float(endless_level))
+	# Point 201: tune the endless arc so a typical run lands in the 60-120 s window,
+	# ending near the player's personal best for the near-best tease.
 	# Scale existing hazards: faster movers, shorter cycles.
 	for i in range(hazards.size()):
 		var h: Dictionary = hazards[i]
