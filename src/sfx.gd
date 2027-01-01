@@ -165,6 +165,12 @@ func _build_streams() -> void:
 	_streams["pull"] = _stream(MIX_RATE, 0.05, func(t):
 		return _rng.randf_range(-1.0, 1.0) * _env(t, 0.05, 40.0)
 	)
+	# Point 185: near-miss whoosh — fast rising noise burst.
+	_streams["whoosh"] = _stream(MIX_RATE, 0.35, func(t):
+		var f: float = 300.0 + (1800.0 - 300.0) * clampf(t / 0.35, 0.0, 1.0)
+		var n: float = _rng.randf_range(-1.0, 1.0)
+		return (_sin(t, f) * 0.5 + n * 0.5) * _env(t, 0.35, 18.0)
+	)
 	_streams["bounce_soft"] = _stream(MIX_RATE, 0.18, func(t):
 		return (_sin(t, 120.0) + 0.5 * _sin(t, 240.0)) * _env(t, 0.18, 20.0)
 	)

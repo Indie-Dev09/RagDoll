@@ -858,8 +858,14 @@ func _draw_crusher(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: 
 	var end_drop: float = end_telegraph + CRUSHER_DROP
 	var end_hold: float = end_drop + CRUSHER_HOLD
 	var end_retract: float = end_hold + CRUSHER_RETRACT
-	# Shadow ring while telegraphing.
+	# Point 188: telegraph glow pulse before crusher drops.
+	var _pulse: float = 0.5 + 0.5 * sin(t * 6.0)
 	if cyc < end_telegraph:
+		# Glow ring on the floor where the crusher will drop.
+		var glow_radius: float = size.x * 0.6
+		draw_circle(anchor, glow_radius, Color(NVConfig.COLORS["violet"], 0.3 * _pulse))
+		draw_circle(anchor, glow_radius * 0.6, Color(NVConfig.COLORS["violet"], 0.15 * _pulse))
+		# Shadow ring while telegraphing.
 		var shadow: Rect2 = Rect2(anchor.x - half.x, anchor.y + drop_dist, size.x, size.y)
 		draw_rect(shadow, Color(NVConfig.COLORS["ink"], 0.4))
 		_draw_rect_outline(shadow, NVConfig.COLORS["violet"], 2.0)
@@ -898,6 +904,10 @@ func _draw_laser(h: Dictionary, pos: Vector2, size: Vector2, t: float, color: Co
 		# Point 155: flash pulse 0.3s before laser turns on.
 		var _pulse: float = 0.5 + 0.5 * sin(t * 12.0)
 		_draw_dashed_line(a, b, Color(color.r, color.g, color.b, 0.5 + 0.3 * _pulse), 2.0)
+		# Point 188: glow pulse at laser endpoints before activation.
+		var glow_r: float = 6.0 + 3.0 * _pulse
+		draw_circle(a, glow_r, Color(color.r, color.g, color.b, 0.3 * _pulse))
+		draw_circle(b, glow_r, Color(color.r, color.g, color.b, 0.3 * _pulse))
 	if on:
 		draw_line(a, b, color, 4.0)
 		draw_line(a, b, Color(color.r, color.g, color.b, 0.35), 8.0)

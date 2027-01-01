@@ -49,6 +49,8 @@ var _rings: Array[Dictionary] = []
 var _bolts: Array[Dictionary] = []
 var _afterimages: Array[Dictionary] = []
 var _trails: Array[Dictionary] = []
+# Point 183: momentum trail ribbon — pooled ribbon vertices, fade by speed.
+var _ribbon: Array[Dictionary] = []
 var _speedlines: Array[Dictionary] = []
 var _confetti: Array[Dictionary] = []
 var _track_marks: Array[Dictionary] = []
@@ -69,6 +71,8 @@ func clear() -> void:
 	_bolts.clear()
 	_afterimages.clear()
 	_trails.clear()
+	# Point 183: clear the ribbon pool.
+	_ribbon.clear()
 	_speedlines.clear()
 	_confetti.clear()
 	_track_marks.clear()
@@ -197,6 +201,23 @@ func trail(pos: Vector2, color: Color, radius: float = 3.0, life: float = 0.3) -
 		"life": max(0.05, life),
 	}
 	_push(_trails, entry, CAP_TRAILS)
+
+# Point 183: pooled momentum trail ribbon — each step adds a ribbon vertex; fade by speed.
+func trail_ribbon_step(pos: Vector2, color: Color, speed: float) -> void:
+	var life: float = clampf(0.12 + speed / 1500.0, 0.06, 0.45)
+	var entry: Dictionary = {
+		"pos": pos,
+		"color": color,
+		"age": 0.0,
+		"life": life,
+		"speed": speed,
+	}
+	_push(_ribbon, entry, CAP_TRAILS)
+
+# Point 184: close the momentum trail ribbon on landing; existing vertices fade out naturally.
+func trail_ribbon_close() -> void:
+	_ribbon.clear()
+	queue_redraw()
 
 # Speed lines: short streaks that trail behind the doll at high velocity.
 func speed_lines(pos: Vector2, dir: Vector2, count: int = 8, length: float = 40.0, color: Color = COLOR_CYAN, life: float = 0.12) -> void:
@@ -469,6 +490,15 @@ func update(delta: float) -> void:
 			continue
 		alive = true
 
+	# Point 183: ribbon — age vertices, drop dead ones.
+	for i in range(_ribbon.size() - 1, -1, -1):
+		var r: Dictionary = _ribbon[i]
+		r["age"] = r["age"] + delta
+		if r["age"] / r["life"] >= 1.0:
+			_ribbon.remove_at(i)
+			continue
+		alive = true
+
 	# --- flashes ---
 	for i in range(_flashes.size() - 1, -1, -1):
 		var fl: Dictionary = _flashes[i]
@@ -492,6 +522,18 @@ func _draw() -> void:
 		c = tr["color"]
 		c.a = c.a * (1.0 - t)
 		draw_circle(tr["pos"], tr["radius"] * (1.0 - t * 0.5), c)
+
+	# Point 183: ribbon — fading connected line strip, width by speed.
+	if _ribbon.size() > 1:
+		for i in range(1, _ribbon.size()):
+			var p0: Vector2 = _ribbon[i - 1]["pos"]
+			var p1: Vector2 = _ribbon[i]["pos"]
+			var t: float = _ribbon[i]["age"] / _ribbon[i]["life"]
+			var c: Color = _ribbon[i]["color"]
+			c.a = c.a * (1.0 - t)
+			var speed: float = _ribbon[i].has("speed") and float(_ribbon[i]["speed"]) or 0.0
+			var w: float = clampf(speed / 300.0, 1.0, 5.0)
+			draw_line(p0, p1, c, w)
 
 	# 1b. speedlines — short fading streaks behind the doll
 	for sl in _speedlines:

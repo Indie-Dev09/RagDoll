@@ -54,6 +54,8 @@ signal daily_bonus_pressed()
 signal coach_mark_done(mark: String)
 # Point 158: share score — copy seed+score to clipboard.
 signal share_pressed()
+# Point 189: daily seed share text copy button.
+signal daily_seed_pressed()
 # Point 170: save backup export / import via clipboard code string.
 signal backup_export_pressed()
 signal backup_import_pressed()
@@ -103,6 +105,8 @@ const TOAST_DURATION: float = 3.8
 
 # Ad busy blocker.
 var _ad_busy: bool = false
+# Point 187: sunset wipe alpha — set by main.gd during room transitions, drawn as full-screen overlay.
+var _wipe_alpha: float = 0.0
 
 # Last chosen hover card index (draft).
 var _hover_card: int = -1
@@ -273,6 +277,8 @@ func show_title(data: Dictionary = {}) -> void:
 		add_btn(start_x, card_y, card_w, card_h, "ROOMS %d%s" % [_room_count, _room_new and " NEW" or ""], play_pressed)
 		add_btn(start_x + (card_w + gap), card_y, card_w, card_h, "ENDLESS %d%s" % [_endless_count, _endless_new and " NEW" or ""], endless_pressed)
 		add_btn(start_x + (card_w + gap) * 2.0, card_y, card_w, card_h, "DAILY SEED %d%s" % [_daily_count, _daily_new and " NEW" or ""], daily_pressed)
+		# Point 189: copy daily seed share text to the clipboard.
+		add_btn(start_x + (card_w + gap) * 2.0 + card_w - 52.0, card_y + 12.0, 48.0, 40.0, "COPY", daily_seed_pressed)
 		add_btn(start_x + (card_w + gap) * 3.0, card_y, card_w, card_h, "WEEKLY %d%s" % [_weekly_count, _weekly_new and " NEW" or ""], weekly_pressed)
 	# Progress map (point 85).
 	add_btn(SAFE_LEFT, card_y + card_h + 8.0, 100.0, 44.0, "MAP", map_pressed)
@@ -603,6 +609,10 @@ func push_toast(title: String, desc: String, color: Color = GOLD, icon: String =
 func set_ad_busy(busy: bool) -> void:
 	_ad_busy = busy
 
+# Point 187: set the room-transition wipe alpha (0.0–1.0) for the sunset curtain overlay.
+func set_wipe_alpha(alpha: float) -> void:
+	_wipe_alpha = clampf(alpha, 0.0, 1.0)
+
 func get_screen() -> String:
 	return screen_name
 
@@ -843,6 +853,10 @@ func _draw() -> void:
 	if _ad_busy:
 		_draw_rect(Rect2(Vector2.ZERO, sz), Color(BG, 0.55))
 		draw_text("AD", RED, 48.0, Vector2(CENTER_X, CENTER_Y), center=true)
+# Point 187: sunset wipe overlay — drawn on top of any screen.
+if _wipe_alpha > 0.0:
+	var sz: Vector2 = get_viewport_rect().size
+	draw_rect(Rect2(Vector2.ZERO, sz), Color(0.08, 0.04, 0.12, _wipe_alpha * 0.8))
 
 # Draw every interactive button (frame-stable). Cards, shop items and map dots
 # are drawn by their own screen drawers and are skipped here.

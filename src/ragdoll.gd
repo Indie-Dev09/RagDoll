@@ -295,6 +295,17 @@ func retain_momentum(factor: float) -> void:
 		if not b.freeze:
 			b.linear_velocity = b.linear_velocity * factor
 
+# Point 184: landing squash — compress the doll on impact, scaled by landing speed.
+# Visual only; _physics_process lerps _axis/_perp back to normal over SQUASH_TIME.
+func squash_land(speed: float) -> void:
+	if torso == null:
+		return
+	var s: float = clampf(speed / 500.0, 0.4, 1.0)
+	_squash_timer = SQUASH_TIME
+	_axis = 0.45 + 0.35 * s
+	_perp = 1.0 + 0.40 * (1.0 - s)
+	set_expression("scared", 0.3)
+
 func flash(color: Color, time: float = 0.12) -> void:
 	# Brief tint applied to the drawing until the timer expires.
 	_flash_color = color

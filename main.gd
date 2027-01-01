@@ -255,6 +255,15 @@ var _buffered_restart: bool = false
 var _coyote_until: float = 0.0        # grace after settling to still re-aim / nudge
 var _run_start_time: float = 0.0      # first-10-seconds hook clock
 var _first_10s_hook_done: bool = false
+# Point 182: cached sunset gradient bands — rebuilt once per time-of-day keyframe
+# and drawn without per-frame Color construction or array allocation.
+var _sunset_bands: PackedColorArray = PackedColorArray()
+var _sunset_bands_dirty: bool = true
+# Point 186: combo pop scale — peaks on a style-chain gain, decays visibly.
+var _combo_pop: float = 0.0
+# Point 187: room transition wipe — sunset curtain, skippable with one tap.
+var _wipe_until: float = 0.0
+var _wipe_skip_locked: bool = false
 # Point 151: ghost hand fade after first launch (room 1, first time only).
 var _hand_fade_start: float = 0.0
 var _hand_fade_until: float = 0.0
@@ -326,7 +335,8 @@ func _ready() -> void:
 	ui.retry_pressed.connect(_restart_run)
 	ui.title_pressed.connect(_goto_title)
 	ui.card_chosen.connect(_on_card_chosen)
-	ui.next_pressed.connect(_on_next_pressed)
+	ui.next_pressed.connect(_on_next_pressed)
+ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	ui.reroll_pressed.connect(_reroll_draft)
 	ui.shop_buy.connect(_on_shop_buy)
 	ui.shop_unlock_skin.connect(_on_shop_unlock_skin)
@@ -532,6 +542,8 @@ func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_double_coins_used = false
 	_load_room(1)
 	ui.show_gameplay()
+	# Point 181: first-10-seconds clarity — instant objective, no menu wall.
+	ui.push_toast("REACH THE EXIT", "Flick toward the gold portal", NVConfig.COLORS.cyan, "trophy")
 	portal.gameplay_start()
 	audio.set_music_playing(true)
 
@@ -636,6 +648,8 @@ func _load_room(index: int) -> void:
 	slow_mo_active = false
 	# Point 84: restore normal speed if a slow-mo room carries over.
 	get_tree().time_scale = 1.0
+	# Point 182: sunset bands depend on the time-of-day keyframe; rebuild next frame.
+	_sunset_bands_dirty = true
 	if hazard_layer != null:
 		hazard_layer.time_scale(1.0)
 	_slow_mo_until = 0.0
@@ -733,6 +747,8 @@ func _try_launch() -> void:
 		velocity = velocity.clamped(PHYSICS.max_launch * 1.15)
 		fx_layer.ring(pull_anchor, 40.0, NVConfig.COLORS.gold, 0.2, 4.0)
 		style_chain = clamp(style_chain + 1, 0, 8)
+		# Point 186: combo pop — scale up on chain gain, decays visibly.
+		_combo_pop = 1.0
 		style_timer = 0.0
 		# Point 164: combo milestone popups (voice-less) + capped coin shower.
 		_check_combo_milestone()
@@ -799,6 +815,14 @@ func _physics_process(delta: float) -> void:
 				save.save_data()
 			if fx_layer != null:
 				fx_layer.set_low_end(true)
+
+	# Point 187: room transition wipe — sunset curtain, skippable with one tap.
+	if _wipe_until > 0.0:
+		_wipe_until = maxf(_wipe_until - delta, 0.0)
+		ui.set_wipe_alpha(clampf(_wipe_until / 0.45, 0.0, 1.0))
+		if not _wipe_skip_locked and (Input.is_action_just_pressed("ui_accept") or Input.is_mouse_button_just_pressed(MOUSE_BUTTON_LEFT)):
+			_wipe_until = 0.0
+		_wipe_skip_locked = false
 
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if now < hitstop_until:
@@ -871,10 +895,14 @@ func _on_settled() -> void:
 	ragdoll.freeze_at_rest()
 	# Coyote grace: brief window after landing to still re-aim / nudge.
 	_coyote_until = Time.get_ticks_msec() / 1000.0 + 0.15
-	# Dust puff on landing, bigger for harder hits.
+	# Point 184: landing squash + dust burst — pooled caps (CAP_PARTICLES 400).
 	var _land_speed: float = ragdoll.get_velocity().length()
-	if _land_speed > 120.0:
-		fx_layer.dust_burst(ragdoll.get_center(), NVConfig.COLORS.slate, 8, 90.0, 0.5)
+	if ragdoll != null:
+		ragdoll.squash_land(_land_speed)
+		fx_layer.trail_ribbon_close()
+	if _land_speed > 30.0:
+		var _dust_count: int = clamp(6 + int(_land_speed / 50.0), 4, 20)
+		fx_layer.dust_burst(ragdoll.get_center(), NVConfig.COLORS.slate, _dust_count, 100.0, 0.6)
 
 	# Airtime bonus (point 33): reward long flights on landing.
 	if flight_timer > 1.0:
@@ -978,6 +1006,8 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 	score += points
 
 	style_chain = clamp(style_chain + 1, 0, 8)
+	# Point 186: combo pop — scale up on chain gain, decays visibly.
+	_combo_pop = 1.0
 	style_timer = 0.0
 	# Point 164: combo milestone popups (voice-less) + capped coin shower.
 	_check_combo_milestone()
@@ -1082,9 +1112,10 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 		_nm_vel = Vector2(1.0, 0.0)
 	fx_layer.speed_lines(pos, _nm_vel, 5, 34.0, NVConfig.COLORS.cyan, 0.15)
 	fx_layer.damage_number(pos, int(SCORE.near_miss), NVConfig.COLORS.cyan, true, label="+%d" % [int(SCORE.near_miss)])
-	# Near-miss slow-mo (point 45): slow the hazard clock briefly for a cinematic dodge.
+	# Point 185: near-miss whoosh + slow-mo (0.15 s).
+	audio.play("whoosh")
 	hazard_layer.time_scale(0.7)
-	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.45
+	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.15
 	_check_goals()
 	# Point 103: +5 CLOSE bonus for razor-close grazes (inside half of near-miss distance).
 	var _nm_dist: float = (ragdoll.get_center() - pos).length()
@@ -1528,6 +1559,9 @@ func _on_next_pressed() -> void:
 	_try_advance_room()
 
 func _advance_room() -> void:
+	# Point 187: sunset wipe into the next room; skippable with one tap.
+	_wipe_until = 0.45
+	_wipe_skip_locked = true
 	current_room += 1
 	_load_room(current_room)
 	state = GameState.PLAYING
@@ -2325,6 +2359,7 @@ func _update_hud() -> void:
 	_hud_cache["slow_mo_offered"] = slow_mo_offered
 	_hud_cache["slow_mo_active"] = slow_mo_active
 	_hud_cache["combo_meter"] = _combo_meter
+	_hud_cache["combo_pop"] = _combo_pop
 	_hud_cache["room_timer"] = _room_timer
 	var _pace_key: String = str(current_room)
 	var _pace_best: float = float(save.room_best_times.get(_pace_key, 9999.0))
@@ -2356,6 +2391,9 @@ func _process(delta: float) -> void:
 	# Point 104: combo meter decay (drains ~10 s to zero).
 	if _combo_meter > 0.0:
 		_combo_meter = maxf(_combo_meter - delta * 10.0, 0.0)
+		# Point 186: combo pop decays visibly.
+		if _combo_pop > 0.0:
+			_combo_pop = clampf(_combo_pop - delta * 3.0, 0.0, 1.0)
 	_update_hud()
 
 	# Point 170: clipboard backup import (readText resolves after a user gesture).
@@ -2403,15 +2441,13 @@ func _process(delta: float) -> void:
 			ui.push_toast("AD BREAK", "Skip available", NVConfig.COLORS.dim, "trophy")
 
 	# Trailing FX while the doll flies.
+	# Point 183: pooled momentum trail ribbon — fades by speed (fast = bright,
+	# slow = dim), no per-frame trail dots allocated.
 	if is_launched:
-		# Point 61: stronger speed motion blur — velocity-stretched trail + speed lines.
 		var _s_speed: float = ragdoll.get_velocity().length()
-		var smear_len: float = clampf(_s_speed / 400.0, 1.0, 3.0)
-		fx_layer.trail(ragdoll.get_center(), NVConfig.COLORS.cyan, smear_len, 0.15)
+		fx_layer.trail_ribbon_step(ragdoll.get_center(), NVConfig.COLORS.cyan, _s_speed)
 		if _s_speed > 350.0:
 			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 8, 60.0, NVConfig.COLORS.cyan, 0.12)
-			if _s_speed > 700.0:
-				fx_layer.trail(ragdoll.get_center(), NVConfig.COLORS.gold, smear_len * 0.6, 0.08)
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
@@ -2441,8 +2477,9 @@ func _process(delta: float) -> void:
 		_style_pulse_timer -= delta
 
 	# Ambient warm dust/pollen drifting around the doll (low count, painterly).
-	_ambient_timer += delta
-	if _ambient_timer > 0.35 and ragdoll != null:
+	if _low_end:
+		pass  # point 190: fx caps down on low-end devices
+	elif _ambient_timer > 0.35 and ragdoll != null:
 		_ambient_timer = 0.0
 		var _amb_pos: Vector2 = ragdoll.get_center() + Vector2(rand_range(-60.0, 60.0), rand_range(-60.0, 60.0))
 		var _amb_color: Color = NVConfig.COLORS["sunset_gold"].lerp(NVConfig.COLORS["sunset_pink"], randf())
@@ -2493,11 +2530,22 @@ func _draw() -> void:
 	var bottom: Color = NVConfig.COLORS["sunset_orange"].lerp(NVConfig.COLORS["sunset_deep"], _time_of_day * 0.6)
 	if _time_of_day > 0.75:
 		bottom = NVConfig.COLORS["sunset_deep"].lerp(NVConfig.COLORS["ink"], clampf((_time_of_day - 0.75) / 0.25, 0.0, 1.0))
-	var band: float = 4.0
-	for y in range(0, int(sz.y) + int(band), int(band)):
-		var t: float = float(y) / float(sz.y)
-		var c: Color = top.lerp(bottom, t)
-		draw_line(Vector2(0.0, float(y)), Vector2(sz.x, float(y)), c, band)
+	# Point 182: painterly sunset bands — cached once per time-of-day keyframe,
+	# no per-frame Color construction or array allocation.
+	if _sunset_bands_dirty or _sunset_bands.size() == 0:
+		var band_step: float = 4.0 if not _low_end else 8.0
+		var count: int = int(ceilf(sz.y / band_step))
+		_sunset_bands = PackedColorArray()
+		_sunset_bands.resize(count)
+		for i in range(count):
+			var t: float = float(i) * band_step / max(sz.y, 1.0)
+			_sunset_bands[i] = top.lerp(bottom, clampf(t, 0.0, 1.0))
+		_sunset_bands_dirty = false
+	var band: float = 4.0 if not _low_end else 8.0
+	var y: float = 0.0
+	for c in _sunset_bands:
+		draw_line(Vector2(0.0, y), Vector2(sz.x, y), c, band)
+		y += band
 
 	# --- Sun glow (top right) ---
 	var sun_pos: Vector2 = Vector2(1020.0, 110.0)
@@ -2781,7 +2829,28 @@ func _draw() -> void:
 				draw_line(edge + dir * 14.0, edge + dir * 6.0 + perp * 9.0, head, 3.0)
 				draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
 				draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
-				draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
+				draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
+				# Point 181: instant objective arrow during the first 10 seconds — always visible
+				# toward the exit, plus a one-line goal (title -> PLAY -> playing in 1 click).
+				if state == GameState.PLAYING and not exit_reached_this_room and current_room == 1:
+					var _elapsed: float = Time.get_ticks_msec() / 1000.0 - _run_start_time
+					if _elapsed < 10.0:
+						var gco: Vector2 = cam + shake_offset
+						var doll_screen: Vector2 = center + (ragdoll.get_center() + gco - center) * zoom
+						var exit_screen: Vector2 = center + (_room_exit + gco - center) * zoom
+						var dir: Vector2 = (exit_screen - doll_screen)
+						if dir.length_squared() > 0.01:
+							dir = dir.normalized()
+						else:
+							dir = Vector2(1.0, 0.0)
+						var head: Color = NVConfig.COLORS["gold"]
+						var ink_c: Color = NVConfig.COLORS["ink"]
+						var tip: Vector2 = doll_screen + dir * 110.0
+						draw_line(doll_screen, tip, head, 3.0)
+						draw_line(tip, tip - dir * 10.0 + Vector2(-dir.y, dir.x) * 9.0, head, 3.0)
+						draw_line(tip, tip - dir * 10.0 - Vector2(-dir.y, dir.x) * 9.0, head, 3.0)
+						draw_line(doll_screen, doll_screen - dir * 16.0 + Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
+						draw_line(doll_screen, doll_screen - dir * 16.0 - Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
 
 		# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
 		draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
@@ -2818,6 +2887,13 @@ func _on_backup_export() -> void:
 	var _code: String = save.export_code()
 	portal.clipboard_write(_code)
 	ui.push_toast("SAVE CODE COPIED", "Paste to back up your save", NVConfig.COLORS.cyan, "trophy")
+
+# Point 189: copy daily seed share text to the clipboard.
+func _on_copy_daily_seed() -> void:
+	var _key: String = daily_key
+	var _best: int = int(save.daily_best.get(_key, 0))
+	portal.clipboard_write("Ragdoll Ricochet Daily %s — best %d — beat it!" % [_key, _best])
+	ui.push_toast("DAILY SEED COPIED", "Paste to share a challenge", NVConfig.COLORS.cyan, "trophy")
 
 # Point 170: save backup import — read the clipboard code string.
 func _on_backup_import() -> void:
