@@ -117,6 +117,8 @@ const TOAST_DURATION: float = 3.8
 var _ad_busy: bool = false
 # Point 187: sunset wipe alpha — set by main.gd during room transitions, drawn as full-screen overlay.
 var _wipe_alpha: float = 0.0
+# Point 270: daily mutator text shown on the title chip (one UTC-day room rule).
+var _daily_mutator_text: String = ""
 
 # Last chosen hover card index (draft).
 var _hover_card: int = -1
@@ -763,6 +765,15 @@ func set_ad_busy(busy: bool) -> void:
 func set_wipe_alpha(alpha: float) -> void:
 	_wipe_alpha = clampf(alpha, 0.0, 1.0)
 
+# Point 270: set the mutator shown on the title chip (UTC-day room rule).
+func set_daily_mutator(text: String) -> void:
+	var _map: Dictionary = {
+		"low_gravity": "TODAY: LOW GRAVITY",
+		"bouncy_walls": "TODAY: BOUNCY WALLS",
+		"coin_rain": "TODAY: COIN RAIN",
+	}
+	_daily_mutator_text = _map.has(text) and String(_map[text]) or text
+
 # Point 223: set the 3-2-1 resume countdown (seconds remaining, drawn on the pause screen).
 func set_resume_countdown(seconds: float) -> void:
 	_resume_countdown = clampf(seconds, 0.0, 3.0)
@@ -1236,6 +1247,13 @@ draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
 			var _wlabel: String = awarded and "DONE  +%dc" % [wcoins] or "%d/%d  +%dc" % [prog, tgt, wcoins]
 			draw_text(_wlabel, gcolor, 15.0, Vector2(_wx + 260.0, _wy2 + 14.0), right=true)
 			_wy2 += 44.0
+		# Point 270: daily mutator chip — one room rule per UTC day.
+		if _daily_mutator_text != "":
+			var _mx: float = SAFE_LEFT
+			var _my: float = 252.0
+			draw_rect(Rect2(_mx, _my, 240.0, 34.0), PANEL, true, 8.0)
+			draw_rect(Rect2(_mx, _my, 240.0, 34.0), CYAN, false, 2.0)
+			draw_text(_daily_mutator_text, TEXT, 18.0, Vector2(_mx + 120.0, _my + 17.0), center=true)
 # Point 239: mastery badges — profile strip on the title.
 	var _badge_defs: Array = [
 		{"id": "ricochet_100", "label": "CENTURION", "sub": "100 ricochets"},

@@ -294,10 +294,71 @@ var _import_awaiting: bool = false
 # true while the current drag came from the screen (touch).
 var _touch_drag: bool = false
 
+# Point 261: trick-shot callouts — live multi-surface chain names.
+var _trick_surfaces: Array = []
+var _trick_chain_floor: bool = false
+var _trick_skyline: bool = false
+var _callout_until: float = 0.0
+var _callout_text: String = ""
+var _callout_color: Color = NVConfig.COLORS.cyan
+var _callout_scale: float = 1.0
+# Point 263: one mid-air nudge per flight — refills only on a clean pad bounce.
+var _nudge_available: bool = false
+var _nudge_used: bool = false
+var _nudge_cooldown_until: float = 0.0
+var _nudge_flare_until: float = 0.0
+var _nudge_side: int = 1
+# Point 264: pad charge timing.
+var _pad_charge: float = 0.0
+var _pad_full: bool = false
+# Point 265: wind gust telegraphs (endless).
+var _gust_cooldown: float = 0.0
+var _gust_telegraph_until: float = 0.0
+var _gust_dir: Vector2 = Vector2.ZERO
+# Point 267: combo decay choice at x8.
+var _combo_gamble_until: float = 0.0
+var _combo_gamble_active: bool = false
+var _combo_gamble_fast: bool = false
+var _combo_gamble_holding: bool = false
+var _combo_gamble_hold_start: float = 0.0
+# Point 268: landing roll scoring.
+var _roll_active: bool = false
+var _roll_dist: float = 0.0
+var _roll_dust_t: float = 0.0
+# Point 269: rival marker at 75 % of personal best (endless).
+var _rival_distance: float = 0.0
+var _rival_passed: bool = false
+# Point 270: room mutator of the day.
+var _daily_mutator: String = ""
+var _coin_rain_t: float = 0.0
+
 # Point 90: build version shown on the title screen.
 const VERSION: String = "1.0.0"
 # Point 163: rewarded revive cost in coins (deducted when accepted).
 const REVIVE_COST: int = 50
+
+# Point 264: pad charge timing — pads charge over 1.2 s; a full pad launches
+# 25 % harder with a chime.
+const PAD_CHARGE_TIME: float = 1.2
+const PAD_LAUNCH_MULT: float = 1.25
+# Point 263: one mid-air nudge per flight.
+const NUDGE_COOLDOWN: float = 1.0
+const NUDGE_IMPULSE: float = 160.0
+const NUDGE_LIFT: float = 60.0
+# Point 265: wind gust telegraphs (endless).
+const GUST_TELEGRAPH_TIME: float = 1.0
+const GUST_LAST: float = 1.5
+# Point 266: breakable crate walls.
+const CRATE_SHATTER_SPEED: float = 300.0
+const CRATE_HP: int = 3
+# Point 267: combo decay choice at x8 — bank now or hold to gamble for x10.
+const COMBO_GAMBLE_CHAIN: int = 8
+const COMBO_GAMBLE_TARGET: int = 10
+const COMBO_GAMBLE_WINDOW: float = 1.0
+const COMBO_GAMBLE_HOLD: float = 0.5
+# Point 268: landing roll scoring.
+const ROLL_POINTS_PER_M: int = 6
+const PRECISION_RADIUS: float = 60.0
 
 # Room flick economy
 var flicks_left: int = 3
@@ -561,6 +622,9 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 		_one_tap_until = _now_rl + 5.0
 		_start_run()
 	else:
+		# Point 270: room mutator of the day chip on the title — same for
+		# everyone, derived from the UTC daily seed, no server.
+		ui.set_daily_mutator(_pick_daily_mutator())
 		ui.show_title(_title_data())
 	portal.notify_ready()
 
@@ -698,6 +762,10 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_distance_run = 0.0
 	_run_path = []
 	_best_distance = save.best_distance  # persisted endless best (point 49)
+	# Point 269: rival marker at 75 % of personal best (endless only).
+	if endless_mode:
+		_rival_distance = _best_distance * 0.75
+		_rival_passed = false
 	_ricochets_run = 0                   # point 239: wall ricochets this run
 	_next_biome_shift = 500.0            # point 240: first endless biome shift at 500 m
 	_pb_ghost_distance = float(save.best_distance)  # point 235: endless ghost to beat this run
@@ -902,6 +970,16 @@ func _load_room(index: int) -> void:
 	style_chain = style_base
 	style_timer = 0.0
 	_update_hud()
+	# Point 263/264: a new room means a new pad — nudge refills, charge empty.
+	_nudge_available = true
+	_nudge_used = false
+	_pad_charge = 0.0
+	_pad_full = false
+	_trick_surfaces.clear()
+	_trick_chain_floor = false
+	_trick_skyline = false
+	_roll_active = false
+	_roll_dist = 0.0
 	# Point 116: room intro banner — room tag + best score, 0.8 s, skippable by tap.
 	var _tag: Dictionary = room.has("tag") and room.tag or {}
 	var _tag_name: String = _tag.has("name") and String(_tag["name"]) or "ROOM"
@@ -946,6 +1024,39 @@ func _input(event: InputEvent) -> void:
 		if ui != null and ui.get_banner_active():
 			ui.dismiss_banner()
 			return
+		# Point 263/267: mid-air nudge, plus the combo-gamble decision —
+		# tap banks x8, hold gambles for x10.
+		if is_launched and ragdoll != null and not get_tree().paused:
+			var _t: float = Time.get_ticks_msec() / 1000.0
+			var _tap: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch)
+			# Point 267: release decides bank (tap) vs gamble (hold).
+			if (event is InputEventMouseButton and not event.pressed) or (event is InputEventScreenTouch and not event.pressed):
+				if _combo_gamble_holding:
+					_combo_gamble_holding = false
+					var _held: float = _t - _combo_gamble_hold_start
+					_combo_gamble_hold_start = 0.0
+					if _held < COMBO_GAMBLE_HOLD:
+						_resolve_combo_gamble(false)
+					else:
+						_resolve_combo_gamble(true)
+					return
+			if _tap and event.pressed:
+				# Gamble hold starts on press while the offer window is open.
+				if _combo_gamble_until > 0.0 and not _combo_gamble_active:
+					_combo_gamble_holding = true
+					_combo_gamble_hold_start = _t
+					return
+				if _nudge_available and not _nudge_used and _t >= _nudge_cooldown_until and not _combo_gamble_active:
+					_nudge_used = true
+					_nudge_available = false
+					_nudge_cooldown_until = _t + NUDGE_COOLDOWN
+					_nudge_flare_until = _t + 0.35
+					_nudge_side = 1 if event.position.x > ragdoll.get_center().x else -1
+					var _impulse: Vector2 = Vector2(float(_nudge_side) * NUDGE_IMPULSE, -NUDGE_LIFT)
+					ragdoll.apply_impulse(_impulse)
+					fx_layer.gloss_streak(ragdoll.get_center(), _impulse.normalized(), 34.0, NVConfig.COLORS.cyan, 0.4)
+					audio.play("style_up", pitch=1.8)
+					return
 	if state != GameState.PLAYING or is_launched or get_tree().paused:
 		return
 	if event is InputEventMouseButton:
@@ -1086,9 +1197,24 @@ func _try_launch() -> void:
 	_undo_snap_flicks = flicks_left
 	_undo_available = true
 	ui.set_undo_available(true)
+	# Point 264: a fully charged pad launches 25 % harder with a chime.
+	if _pad_full:
+		velocity = velocity * PAD_LAUNCH_MULT
+		velocity = velocity.clamped(PHYSICS.max_launch * 1.25)
+		_pad_full = false
+		audio.play("tick", pitch=1.6)   # pad-charge chime
+	_pad_charge = 0.0
 
 	ragdoll.launch(velocity)
 	is_launched = true
+	# Point 263: a fresh flight refills the single mid-air nudge.
+	_nudge_available = true
+	_nudge_used = false
+	_trick_surfaces.clear()
+	_trick_chain_floor = false
+	_trick_skyline = false
+	_roll_active = false
+	_roll_dist = 0.0
 	settled = false
 	settle_timer = 0.0
 	flight_timer = 0.0
@@ -1158,6 +1284,31 @@ func _physics_process(delta: float) -> void:
 	if _wind_until > 0.0:
 		_wind_until = maxf(_wind_until - delta, 0.0)
 		ragdoll.apply_wind(_wind_dir, 70.0 * delta)
+	# Point 264: pad charge — the ring fills over 1.2 s while the doll rests
+	# on the pad; a full pad launches 25 % harder.
+	if not is_launched:
+		_pad_charge = clampf(_pad_charge + delta, 0.0, PAD_CHARGE_TIME)
+		_pad_full = _pad_charge >= PAD_CHARGE_TIME
+	# Point 265: wind gust telegraphs (endless) — a gust is telegraphed 1 s
+	# early by drifting leaves + a banner arrow, then bends the flight.
+	# Gusts never spawn over a hazard gap.
+	if endless_mode and is_launched and not settled:
+		if _gust_cooldown > 0.0:
+			_gust_cooldown = maxf(_gust_cooldown - delta, 0.0)
+		if _gust_cooldown <= 0.0 and _gust_telegraph_until <= 0.0:
+			var _g_dir: Vector2 = Vector2(randf_range(-1.0, 1.0), 0.0)
+			if _g_dir.length() < 0.4:
+				_g_dir = Vector2(1.0, 0.0)
+			_g_dir = _g_dir.normalized()
+			if not _gust_over_gap(ragdoll.get_center(), _g_dir):
+				_gust_dir = _g_dir
+				_gust_telegraph_until = now + GUST_TELEGRAPH_TIME
+				_gust_cooldown = randf_range(10.0, 20.0)
+				ui.show_banner("WIND GUST", NVConfig.COLORS.cyan, "bends flight", 1.2)
+	if _gust_telegraph_until > 0.0 and now >= _gust_telegraph_until:
+		_gust_telegraph_until = 0.0
+		_wind_dir = _gust_dir
+		_wind_until = GUST_LAST
 	# Point 206: shield active — pulse a cyan ring each second while it lasts.
 	if _shield_active:
 		_shield_ring_t += delta
@@ -1232,6 +1383,31 @@ func _physics_process(delta: float) -> void:
 				_on_hazard_danger("pit", ragdoll.get_center())
 			else:
 				audio.wind_rush(false, 0.0)
+
+		# Point 268: landing roll — sliding distance after touchdown scores style
+		# points per metre with a dust trail; stopping cleanly near the goal
+		# marker adds a precision bonus. A short downward ray confirms the doll
+		# is on the floor, so flight dives never start a roll mid-flight.
+		var _grounded: bool = false
+		if ragdoll != null and is_launched and not settled:
+			var _gr: Dictionary = get_world_2d().direct_space_state.intersect_ray(PhysicsRayQueryParameters2D.create(ragdoll.get_center(), ragdoll.get_center() + Vector2(0.0, 34.0)))
+			_grounded = _gr.has("collider")
+		if not _roll_active and _grounded and ragdoll != null:
+			var _rv: Vector2 = ragdoll.get_velocity()
+			if _rv.length() > PHYSICS.settle_speed:
+				_roll_active = true
+				_roll_dist = 0.0
+				_roll_dust_t = 0.0
+		if _roll_active and ragdoll != null:
+			var _rv: Vector2 = ragdoll.get_velocity()
+			if _rv.length() > PHYSICS.settle_speed:
+				_roll_dist += _rv.length() * delta
+				_roll_dust_t += delta
+				if _roll_dust_t >= 0.12:
+					_roll_dust_t = 0.0
+					fx_layer.dust_burst(ragdoll.get_center(), NVConfig.COLORS.slate, 3, 60.0, 0.3)
+			elif settled or not is_launched:
+				_finalize_landing_roll()
 
 		run_time += delta
 		_room_timer += delta
@@ -1348,7 +1524,7 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 
 # --- Contacts ---
 
-func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, other_kind: String) -> void:
+func _on_body_impact(node: Node, other: Node, speed: float, pos: Vector2, is_head: bool, other_kind: String) -> void:
 	var now: float = Time.get_ticks_msec() / 1000.0
 	if not is_launched or state != GameState.PLAYING:
 		return
@@ -1369,18 +1545,70 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 		_update_weekly_goal("ricochets", 1)
 	best_flick_run = max(best_flick_run, flick_impacts)
 
+	# Point 261: trick-shot callouts — name live multi-surface chains.
+	# A "surface" is a distinct wall/floor/crate cell within the chain.
+	if other_kind in ["wall", "floor", "crate"]:
+		var _cell: Vector2 = Vector2(floor(pos.x / 20.0), floor(pos.y / 20.0))
+		var _known: bool = false
+		for _s in _trick_surfaces:
+			if _s == _cell:
+				_known = true
+				break
+		if not _known:
+			_trick_surfaces.append(_cell)
+			if pos.y < 150.0:
+				_trick_skyline = true
+			# Escalating popup size + pitch with the chain length.
+			var _count: float = float(_trick_surfaces.size())
+			if _count == 2.0 or _count == 3.0:
+				var _name: String = "DOUBLE BANK"
+				var _pitch: float = 1.2
+				var _scale: float = 1.25
+				if _trick_skyline:
+					_name = "SKYLINE"
+					_pitch = 1.5
+					_scale = 1.6
+				elif _count >= 3.0:
+					_name = "TRIPLE BANK"
+					_pitch = 1.4
+					_scale = 1.5
+				_callout_text = _name
+				_callout_color = NVConfig.COLORS.gold
+				_callout_scale = _scale
+				_callout_until = now + 1.2
+				ui.show_banner(_name, _callout_color, "", 1.0)
+				audio.play("style_up", pitch=_pitch)
+				fx_layer.gloss_streak(pos, Vector2(0.0, -1.0), 40.0, NVConfig.COLORS.gold, 0.5)
+	if other_kind == "floor":
+		_trick_chain_floor = true
+
+	# Point 266: breakable crate walls — fast impact shatters the stack
+	# (speed gate shown by cracks); slow hits bounce normally.
+	if other_kind == "crate" and speed > CRATE_SHATTER_SPEED and hazard_layer != null:
+		hazard_layer.destroy_wall(other)
+		fx_layer.burst(pos, NVConfig.COLORS.gold, 10, 260.0, 0.5, 2.0)
+		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 12, 160.0, 0.6)
+		audio.play("crusher", pitch=1.4)
+
 	var base: int = int(HAZARDS[other_kind]["score"] if HAZARDS.has(other_kind) else 20)
 	var points: int = int(float(base) * style_mult * impact_mult)
 	if is_head:
 		points = int(float(points) * head_mult)
 	score += points
 
-	style_chain = clamp(style_chain + 1, 0, 8)
+	style_chain = clamp(style_chain + 1, 0, COMBO_GAMBLE_TARGET if _combo_gamble_active else COMBO_GAMBLE_CHAIN)
 	# Point 186: combo pop — scale up on chain gain, decays visibly.
 	_combo_pop = 1.0
 	style_timer = 0.0
 	# Point 164: combo milestone popups (voice-less) + capped coin shower.
 	_check_combo_milestone()
+	# Point 267: gambler reaches x10 during the fast-decay window — paid.
+	if _combo_gamble_active and style_chain >= COMBO_GAMBLE_TARGET:
+		_combo_gamble_active = false
+		_combo_gamble_fast = false
+		_combo_gamble_until = 0.0
+		ui.push_toast("x10 REACHED", "gamble paid off", NVConfig.COLORS.gold, "trophy")
+		audio.play("achievement")
 	style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
 	# Point 104: refill combo meter on every impact.
 	_combo_meter = clampf(_combo_meter + 15.0, 0.0, 100.0)
@@ -1430,6 +1658,10 @@ func _on_body_impact(node: Node, speed: float, pos: Vector2, is_head: bool, othe
 			if not save.reduce_motion and not save.reduce_flash:
 				fx_layer.screen_flash(NVConfig.COLORS.violet, 0.15, 0.15)
 			ui.show_banner("COMBO x8", NVConfig.COLORS.violet, "critical", 2.0)
+		# Point 267: at x8 the run offers bank-or-gamble: bank x8 now, or hold
+		# to gamble for x10 with faster decay; the window closes after 1 s.
+		if style_chain >= 8 and style_chain <= 9 and not _combo_gamble_active and _combo_gamble_until <= 0.0:
+			_combo_gamble_until = now + COMBO_GAMBLE_WINDOW
 	if flick_impacts >= 6:
 		_unlock("pinball")
 
@@ -2958,6 +3190,11 @@ func _recompute_modifiers() -> void:
 		bounce_mult *= 1.3
 	if _mod_coin_magnet:
 		pickup_radius_mult *= 1.5
+	# Point 270: room mutator of the day — one rotating UTC-day rule.
+	if _daily_mutator == "low_gravity":
+		gravity_mult *= 0.5
+	elif _daily_mutator == "bouncy_walls":
+		bounce_mult *= 1.5
 
 # Point 203: apply modifiers chosen in the previous run's offer, then clear them.
 func _apply_next_run_modifiers() -> void:
@@ -3345,11 +3582,25 @@ func _process(delta: float) -> void:
 	# Style chain decay.
 	if style_chain > 0:
 		style_timer += delta
-		if style_timer > 1.2:
+		# Point 267: gambling makes the chain decay faster (0.7 s vs 1.2 s).
+		var _decay_window: float = 0.7 if _combo_gamble_fast else 1.2
+		if style_timer > _decay_window:
 			style_chain -= 1
 			style_timer = 0.0
 			style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
 			_update_hud()
+			# Point 267: chain broke while gambling — offer lost, nothing banked.
+			if style_chain == 0 and _combo_gamble_active:
+				_combo_gamble_active = false
+				_combo_gamble_fast = false
+				_combo_gamble_until = 0.0
+				ui.push_toast("GAMBLE LOST", "x8 was the safe bank", NVConfig.COLORS.red, "trophy")
+				audio.play("wipeout", pitch=1.2)
+	# Point 267: gamble offer expires unused — bank x8 by default.
+	if _combo_gamble_until > 0.0 and not _combo_gamble_active and now >= _combo_gamble_until:
+		_combo_gamble_until = 0.0
+		ui.push_toast("BANKED x%d" % [style_chain], "offer expired", NVConfig.COLORS.gold, "trophy")
+		audio.play("coin", pitch=1.1)
 
 	# Point 104: combo meter decay (drains ~10 s to zero).
 	if _combo_meter > 0.0:
@@ -3433,6 +3684,15 @@ func _process(delta: float) -> void:
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
+		# Point 269: rival marker at 75 % of personal best — passing it triggers
+		# a fanfare sting + coins; beating the best stays the bigger moment.
+		if endless_mode and not _rival_passed and _rival_distance > 0.0 and _distance_run >= _rival_distance * 100.0:
+			_rival_passed = true
+			coins_run += 50
+			_session_coins += 50
+			_update_hud()
+			audio.play("win")
+			ui.push_toast("RIVAL PASSED", "+50 coins", NVConfig.COLORS.gold, "trophy")
 		# Point 236: weekly distance goal — accumulate whole meters.
 		_weekly_distance_accum += _s_speed * delta
 		while _weekly_distance_accum >= 1.0:
@@ -3474,6 +3734,14 @@ func _process(delta: float) -> void:
 		var _m_speed: float = ragdoll.get_velocity().length()
 		var _m_intensity: float = clampf((style_mult - 1.0) / 7.0 + clampf(_m_speed / 1000.0, 0.0, 0.5), 0.0, 1.0)
 		audio.set_music_intensity(_m_intensity)
+
+	# Point 270: coin rain mutator — coins shower down while it lasts.
+	if _daily_mutator == "coin_rain":
+		_coin_rain_t += delta
+		if _coin_rain_t >= 0.35:
+			_coin_rain_t = 0.0
+			if randf() < 0.55:
+				hazard_layer.spawn_pickup("coin", Vector2(randf_range(140.0, 1140.0), randf_range(80.0, 320.0)), 1, NVConfig.COLORS.gold)
 
 	# Combo HUD pulse (point 32).
 	if _style_pulse_timer > 0.0:
@@ -3909,6 +4177,79 @@ func _draw() -> void:
 						draw_line(doll_screen, doll_screen - dir * 16.0 + Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
 						draw_line(doll_screen, doll_screen - dir * 16.0 - Vector2(-dir.y, dir.x) * 9.0, ink_c, 2.0)
 
+		# Point 264: pad charge ring — fills over 1.2 s while the doll rests on the pad.
+		if not is_launched and ragdoll != null and _pad_charge > 0.0:
+			var _pp: Vector2 = center + (ragdoll.get_center() + co - center) * zoom
+			var _pr: float = 20.0 * zoom
+			draw_circle(_pp, _pr, Color(NVConfig.COLORS["cyan"], 0.10))
+			var _pct: float = clampf(_pad_charge / PAD_CHARGE_TIME, 0.0, 1.0)
+			var _arc: PackedVector2Array = PackedVector2Array()
+			for _s in range(17):
+				var _a: float = -PI * 0.5 + TAU * _pct * float(_s) / 16.0
+				_arc.append(_pp + Vector2(cos(_a), sin(_a)) * _pr)
+			draw_polyline(_arc, NVConfig.COLORS.cyan, 2.5 * zoom)
+			if _pad_full:
+				var _pulse: float = 1.0 + 0.5 * sin(Time.get_ticks_msec() / 1000.0 * 12.0)
+				draw_circle(_pp, _pr + 6.0 * _pulse * zoom, Color(NVConfig.COLORS["gold"], 0.6), false, 2.5 * zoom)
+
+		# Point 265: wind gust telegraph — drifting leaves + direction arrow.
+		if _gust_telegraph_until > 0.0:
+			var _gt: float = Time.get_ticks_msec() / 1000.0
+			_draw_rng.seed = 4242
+			for _l in range(6):
+				var _lx: float = float(_draw_rng.randi_range(40, int(sz.x) - 40))
+				var _ly: float = 30.0 + 24.0 * sin(_gt * 4.0 + float(_l) * 1.3)
+				var _lc: Color = Color(NVConfig.COLORS["text"].r, NVConfig.COLORS["text"].g, NVConfig.COLORS["text"].b, 0.35 + 0.25 * sin(_gt + float(_l)))
+				draw_rect(Rect2(_lx, _ly, 5.0, 10.0), _lc)
+			var _gx: float = center.x + _gust_dir.x * 34.0
+			draw_line(Vector2(center.x, 64.0), Vector2(_gx, 64.0), NVConfig.COLORS.cyan, 3.0)
+			draw_line(Vector2(_gx, 64.0), Vector2(_gx - _gust_dir.x * 8.0, 64.0 - 9.0), NVConfig.COLORS.cyan, 3.0)
+			draw_line(Vector2(_gx, 64.0), Vector2(_gx - _gust_dir.x * 8.0, 64.0 + 9.0), NVConfig.COLORS.cyan, 3.0)
+			draw_text("WIND GUST", NVConfig.COLORS.cyan, 20.0, Vector2(center.x, 86.0), center=true)
+
+		# Point 261: trick-shot callout popup — size and pitch escalate with the chain.
+		var _ct: float = Time.get_ticks_msec() / 1000.0
+		if _callout_until > 0.0 and _ct < _callout_until:
+			var _cp: float = clampf(1.0 - (_callout_until - _ct) / 1.2, 0.0, 1.0)
+			var _cs: float = lerpf(1.0, _callout_scale, _cp)
+			var _ca: float = 1.0
+			if _cp > 0.75:
+				_ca = clampf(1.0 - (_cp - 0.75) / 0.25, 0.0, 1.0)
+			var _f: Font = ThemeDB.fallback_font
+			var _cp_pos: Vector2 = center
+			if ragdoll != null and is_launched:
+				_cp_pos = center + (ragdoll.get_center() + co - center) * zoom
+			draw_string(_f, _cp_pos - Vector2(150.0, 16.0) * _cs, _callout_text, Color(_callout_color.r, _callout_color.g, _callout_color.b, _ca), 28.0 * _cs)
+
+		# Point 267: combo decay choice — two icons, no text wall.
+		if _combo_gamble_until > 0.0 and not _combo_gamble_active:
+			var _cg: float = Time.get_ticks_msec() / 1000.0
+			var _pulse: float = 0.85 + 0.3 * sin(_cg * 10.0)
+			var _iw: float = 86.0 * _pulse
+			var _cy: float = center.y + 110.0
+			# Bank: coin stack.
+			draw_rect(Rect2(center.x - _iw - 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["panel"], true, 8.0)
+			draw_rect(Rect2(center.x - _iw - 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["gold"], false, 2.0)
+			draw_text("BANK", NVConfig.COLORS["gold"], 20.0, Vector2(center.x - 14.0 - _iw * 0.5, _cy - 4.0), center=true)
+			draw_text("x%d" % [style_chain], NVConfig.COLORS["text"], 26.0, Vector2(center.x - 14.0 - _iw * 0.5, _cy + 20.0), center=true)
+			# Gamble: chip.
+			draw_rect(Rect2(center.x + 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["panel"], true, 8.0)
+			draw_rect(Rect2(center.x + 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["violet"], false, 2.0)
+			draw_text("GAMBLE", NVConfig.COLORS["violet"], 20.0, Vector2(center.x + 14.0 + _iw * 0.5, _cy - 4.0), center=true)
+			draw_text("x10", NVConfig.COLORS["text"], 26.0, Vector2(center.x + 14.0 + _iw * 0.5, _cy + 20.0), center=true)
+			var _hleft: float = clampf((_combo_gamble_until - _ct) / COMBO_GAMBLE_WINDOW, 0.0, 1.0)
+			draw_rect(Rect2(center.x - 100.0, _cy + 44.0, 200.0 * _hleft, 4.0), NVConfig.COLORS["dim"])
+
+		# Point 269: rival marker — flag at 75 % of personal best distance.
+		if endless_mode and not _rival_passed and _rival_distance > 0.0 and ragdoll != null:
+			var _remain_m: float = _rival_distance - _distance_run / 100.0
+			if _remain_m > 0.0:
+				var _rp: Vector2 = center + (ragdoll.get_center() + Vector2(_remain_m * 100.0, -90.0) + co - center) * zoom
+				draw_line(_rp, _rp - Vector2(0.0, 32.0), NVConfig.COLORS.cyan, 3.0)
+				draw_rect(Rect2(_rp.x + 3.0, _rp.y - 40.0, 12.0, 10.0), NVConfig.COLORS.gold)
+				draw_rect(Rect2(_rp.x + 3.0, _rp.y - 40.0, 5.0, 10.0), NVConfig.COLORS.red)
+				draw_text("RIVAL", NVConfig.COLORS.gold, 18.0, _rp + Vector2(16.0, -46.0))
+
 		# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
 		draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
 		# Point 71: animated film grain over the colour grade (toggleable in settings, persisted via save.film_grain).
@@ -3957,6 +4298,82 @@ func _keep_ghost_last() -> void:
 		_gk = _room_ghost_last.keys()
 
 # Point 164: voice-less combo milestone popups at x5 / x10 / x20 with a capped shower.
+# Point 267: combo decay choice — bank x8 now or hold to gamble for x10
+# with faster decay. Decided by tap vs 0.5 s hold while the 1 s window is open.
+func _resolve_combo_gamble(gamble: bool) -> void:
+	_combo_gamble_until = 0.0
+	if gamble:
+		_combo_gamble_active = true
+		_combo_gamble_fast = true
+		# Stay at x8; one more bounce lands x10 before the fast decay breaks it.
+		style_chain = COMBO_GAMBLE_TARGET - 1
+		style_timer = 0.0
+		style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
+		_update_hud()
+		ui.push_toast("GAMBLING", "x10 target, fast decay", NVConfig.COLORS.violet, "trophy")
+		audio.play("style_up", pitch=1.5)
+		if ragdoll != null and not save.reduce_motion:
+			fx_layer.ring(ragdoll.get_center(), 52.0, NVConfig.COLORS.violet, 0.5, 4.0)
+	else:
+		_combo_gamble_active = false
+		_combo_gamble_fast = false
+		style_chain = COMBO_GAMBLE_CHAIN
+		style_timer = 0.0
+		style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
+		_update_hud()
+		ui.push_toast("BANKED x%d" % [COMBO_GAMBLE_CHAIN], "combo safe", NVConfig.COLORS.gold, "trophy")
+		audio.play("coin", pitch=1.3)
+
+# Point 268: landing roll scoring — style points per metre of slide plus a
+# precision bonus for stopping cleanly near the goal marker.
+func _finalize_landing_roll() -> void:
+	if not _roll_active:
+		return
+	_roll_active = false
+	var _metres: float = _roll_dist / 100.0
+	var _points: int = int(_metres * float(ROLL_POINTS_PER_M))
+	if _points > 0 and ragdoll != null:
+		score += _points
+		fx_layer.damage_number(ragdoll.get_center(), _points, NVConfig.COLORS.cyan, false, "ROLL +%dm" % [int(_metres)])
+		ui.push_toast("ROLL +%dc" % [_points], "%.1f m slide" % [_metres], NVConfig.COLORS.cyan, "trophy")
+		audio.play("coin", pitch=1.1)
+	# Precision bonus: stopped cleanly near the goal marker.
+	if ragdoll != null and _room_exit.distance_to(ragdoll.get_center()) < PRECISION_RADIUS:
+		var _pbonus: int = 150
+		score += _pbonus
+		fx_layer.damage_number(ragdoll.get_center(), _pbonus, NVConfig.COLORS.gold, true, "PRECISION +%d" % [_pbonus])
+		ui.push_toast("PRECISION BONUS", "+%dc near goal" % [_pbonus], NVConfig.COLORS.gold, "trophy")
+		audio.play("win")
+	_roll_dist = 0.0
+	_roll_dust_t = 0.0
+	_update_hud()
+
+# Point 270: room mutator of the day — one rotating UTC-day rule, same for
+# everyone, no server. Hashed from the UTC date string.
+func _pick_daily_mutator() -> String:
+	var _seed: String = NVConfig.daily_seed_string()
+	var _h: int = 0
+	for i in range(_seed.length()):
+		_h = (_h * 31 + int(String(_seed.get(i)).codepoint_at(0))) % 1000000
+	var _picks: Array = ["low_gravity", "bouncy_walls", "coin_rain"]
+	return _picks[_h % _picks.size()]
+
+# Point 265: never spawn a wind gust directly over a hazard gap (pit).
+func _gust_over_gap(pos: Vector2, dir: Vector2) -> bool:
+	if hazard_layer == null:
+		return false
+	var _ahead: Vector2 = pos + dir * 220.0
+	for h in hazard_layer.get_hazards():
+		if String(h.has("kind") and h["kind"] or "") != "pit":
+			continue
+		var _hpos: Vector2 = h.has("pos") and h["pos"] or Vector2.ZERO
+		if (_hpos.x - _ahead.x).abs() < 110.0 and abs(_hpos.y - _ahead.y) < 40.0:
+			if dir.x > 0.0 and _hpos.x > pos.x:
+				return true
+			if dir.x < 0.0 and _hpos.x < pos.x:
+				return true
+	return false
+
 func _check_combo_milestone() -> void:
 	if _combo_milestones_paid.has(style_chain) and not _combo_milestones_paid[style_chain]:
 		_combo_milestones_paid[style_chain] = true

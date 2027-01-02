@@ -113,10 +113,14 @@ func load_room(room: Dictionary) -> void:
 		exit_pos = room.exit
 
 	# Walls and floor slabs: StaticBody2D colliders, layer 1 / mask 2.
+	# Walls may be plain Rect2s or dictionaries {"rect": Rect2, "crate": bool, ...}
+	# (point 266: breakable crate stacks).
 	if room.has("walls"):
 		for wall in room.walls:
 			if wall is Rect2:
 				_create_wall(wall)
+			elif wall is Dictionary:
+				_create_wall(wall.get("rect", Rect2()), wall)
 
 	# Hazards: saw, crusher, cannon, laser, spikes, fan, spring, pit.
 	if room.has("hazards"):
@@ -475,9 +479,11 @@ func _laser_is_on(h: Dictionary) -> bool:
 # Node creation
 # -----------------------------------------------------------------------
 
-func _create_wall(rect: Rect2) -> void:
+func _create_wall(rect: Rect2, hint: Dictionary = {}) -> void:
 	var is_floor: bool = rect.position.y == FLOOR_Y and rect.size.y == FLOOR_H
 	var kind: String = "floor" if is_floor else "wall"
+	if hint.has("kind"):
+		kind = String(hint.kind)
 	var body: StaticBody2D = StaticBody2D.new()
 	body.position = rect.position + rect.size * 0.5
 	body.collision_layer = 1
@@ -492,8 +498,18 @@ func _create_wall(rect: Rect2) -> void:
 	body.add_child(coll)
 	body.connect("body_entered", Callable(self, "_on_solid_body_entered").bind(body))
 	add_child(body)
-	var inst: Dictionary = _new_instance(kind, body, rect.position + rect.size * 0.5, rect.size, {})
+	var inst: Dictionary = _new_instance(kind, body, rect.position + rect.size * 0.5, rect.size, hint)
 	_instances.append(inst)
+
+# Point 266: destroy a breakable crate wall (shatter on fast impact).
+func destroy_wall(node: Node) -> void:
+	for i in range(_instances.size() - 1, -1, -1):
+		var h: Dictionary = _instances[i]
+		if h.node == node and (h.kind == "wall" or h.kind == "crate"):
+			if is_instance_valid(h.node):
+				h.node.queue_free()
+			_instances.remove_at(i)
+			return
 
 
 func _create_hazard(kind: String, pos: Vector2, size: Vector2, hint: Dictionary) -> void:
@@ -582,6 +598,7 @@ func _new_instance(kind: String, node: Node, pos: Vector2, size: Vector2, hint: 
 		"last_cycle": 0.0,
 		"fire_blink_until": 0.0,
 		"value": value,
+		"color": hint.color if hint.has("color") else null,
 		"consumed": false,
 	}
 
@@ -626,6 +643,14 @@ func _create_pickup(p: Dictionary) -> void:
 	var inst: Dictionary = _new_instance(kind, area, pos, Vector2(radius * 2.0, radius * 2.0), p)
 	inst.value = value
 	_instances.append(inst)
+
+
+# Point 262/266: spawn an extra pickup mid-room (risk-line coin, crate pocket).
+func spawn_pickup(kind: String, pos: Vector2, value: int = 1, color: Color = null) -> void:
+	var hint: Dictionary = {"kind": kind, "pos": pos, "value": value}
+	if color != null:
+		hint["color"] = color
+	_create_pickup(hint)
 
 
 # -----------------------------------------------------------------------
@@ -776,6 +801,19 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			draw_line(rect.position + Vector2(size.x - 2.0, 2.0), rect.position + Vector2(size.x - 6.0, 2.0), chip_c, 1.5)
 			draw_line(rect.position + Vector2(2.0, size.y - 2.0), rect.position + Vector2(6.0, size.y - 2.0), chip_c, 1.5)
 			draw_line(rect.position + Vector2(size.x - 2.0, size.y - 2.0), rect.position + Vector2(size.x - 6.0, size.y - 2.0), chip_c, 1.5)
+			# Point 266: breakable crate — cracks show remaining hp; more cracks
+			# as the crate takes fast-impact damage, shattering at zero hp.
+			if h.has("crate"):
+				var _hp: float = float(h.get("hp", 3))
+				var _max: float = float(h.get("max_hp", 3))
+				var _cracks: int = int(clampf(_max - _hp + 1.0, 1.0, 4.0))
+				var _seed: float = float(h.get("crate_seed", 0))
+				for _ci in range(_cracks):
+					var _s1: float = fposmod((_seed + float(_ci) * 97.0) * 0.0137, 1.0)
+					var _s2: float = fposmod((_seed + float(_ci) * 97.0 + 1.0) * 0.0137, 1.0)
+					var _x1: float = rect.x + 4.0 + _s1 * (size.x - 8.0)
+					var _x2: float = rect.x + 4.0 + _s2 * (size.x - 8.0)
+					draw_line(Vector2(_x1, rect.y + 4.0), Vector2(_x2, rect.y + size.y - 4.0), Color(NVConfig.COLORS["ink"], 0.8), 1.5)
 
 		"spikes":
 			_draw_spikes(pos, size, color, glow)
@@ -864,7 +902,11 @@ func _draw_instance(kind: String, pos: Vector2, size: Vector2, h: Dictionary, t:
 			_draw_exit(pos, size, t, color, glow)
 
 		"coin":
-			draw_circle(pos, COIN_RADIUS, NVConfig.COLORS["gold"])
+			var coin_c: Color = NVConfig.COLORS["gold"]
+			if h.has("color") and h.color != null:
+				coin_c = Color(h.color)
+			# Point 262: risk-line coins tint gold-red to mark the dangerous arc.
+			draw_circle(pos, COIN_RADIUS, coin_c)
 			draw_circle(pos, COIN_RADIUS * 0.5, NVConfig.COLORS["white"])
 			# Ink outline on coin.
 			draw_circle(pos, COIN_RADIUS + 1.0, NVConfig.COLORS["ink"], false, 1.5)

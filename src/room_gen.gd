@@ -145,8 +145,8 @@ static func _base_walls() -> Array[Rect2]:
 	walls.append(Rect2(1256.0, 0.0, 24.0, 720.0))
 	return walls
 
-static func _generate_walls(archetype: String) -> Array[Rect2]:
-	var walls: Array[Rect2] = _base_walls()
+static func _generate_walls(archetype: String, rng: RandomNumberGenerator) -> Array:
+	var walls: Array = _base_walls()
 
 	if archetype == "ramp":
 		walls.append(_clamp_rect(Rect2(220.0, 500.0, 300.0, 24.0)))
@@ -189,7 +189,24 @@ static func _generate_walls(archetype: String) -> Array[Rect2]:
 		walls.append(_clamp_rect(Rect2(880.0, 380.0, 140.0, 24.0)))
 		walls.append(_clamp_rect(Rect2(420.0, 540.0, 200.0, 24.0)))
 
-	return walls
+		# Point 266: breakable crate wall — one stack per generated room, placed
+		# beside the coin arc / shortcut line. Fast impact shatters it (speed
+		# gate shown by cracks); slow hits bounce normally.
+		var _crate_rects: Array = [
+			Rect2(420.0, 390.0, 40.0, 40.0),   # ramp
+			Rect2(440.0, 340.0, 40.0, 40.0),   # pinball
+			Rect2(470.0, 370.0, 40.0, 40.0),   # shaft
+			Rect2(560.0, 360.0, 40.0, 40.0),   # grinder
+			Rect2(560.0, 340.0, 40.0, 40.0),   # zigzag
+			Rect2(500.0, 340.0, 40.0, 40.0),   # cavern
+			Rect2(520.0, 340.0, 40.0, 40.0),   # crossfire
+			Rect2(540.0, 320.0, 40.0, 40.0),   # gauntlet
+		]
+		var _ci: int = clamp(ARCHETYPES.find(archetype), 0, 7)
+		var _crate_rect: Rect2 = _clamp_rect(_crate_rects[_ci])
+		walls.append({"rect": _crate_rect, "kind": "crate", "crate": true, "hp": 3, "max_hp": 3, "crate_seed": rng.randf()})
+
+		return walls
 
 # ---------------------------------------------------------------------------
 # Hazards (every dict carries the full canonical field set)
@@ -310,6 +327,26 @@ static func _generate_pickups(idx: int, rng: RandomNumberGenerator, hazards: Arr
 		gem_pos.y = clamp(gem_pos.y, 100.0, 600.0)
 		pickups.append({"kind": "gem", "pos": gem_pos, "value": 25})
 
+		# Point 262: risk-line coin — a second line on a dangerous arc pays 3x,
+		# tinted gold-red; the safe line stays normal. Generated rooms only.
+		if hazards.size() > 0:
+			var risk_color: Color = NVConfig.COLORS["gold"].lerp(NVConfig.COLORS["red"], 0.5)
+			for i in range(1, count + 1):
+				var base: Vector2 = slingshot + dir * (step * float(i))
+				var nearest: Dictionary = hazards[0]
+				var nearest_d: float = base.distance_to(hazards[0].pos)
+				for h in hazards:
+					var d: float = base.distance_to(h.pos)
+					if d < nearest_d:
+						nearest_d = d
+						nearest = h
+				var to_hazard: Vector2 = nearest.pos - base
+				if to_hazard.length() < 0.001:
+					to_hazard = Vector2(1.0, 0.0)
+				var pos: Vector2 = _clamp_pos(base + to_hazard.normalized() * 45.0)
+				pos.y = clamp(pos.y, 60.0, 660.0)
+				pickups.append({"kind": "coin", "pos": pos, "value": rng.randi_range(1, 5) * 3, "color": risk_color})
+
 	# Rare golden power-up: one super-bounce flick (point 115). Pulsing gold
 	# glow telegraphs it; granted in main.gd on coin_collected, consumed by _try_launch.
 	if idx >= 2 and rng.randf() < clampf(0.05 + float(idx) * 0.01, 0.05, 0.12):
@@ -348,7 +385,7 @@ static func generate(seed_value: int, room_index: int) -> Dictionary:
 	# Exit within ~750 px straight-line of the launch point (playability).
 	assert(rest.distance_to(exit_pos) <= MAX_EXIT_DIST + 4.0)
 
-	var walls: Array[Rect2] = _generate_walls(archetype)
+	var walls: Array = _generate_walls(archetype, rng)
 	var hazards: Array = _generate_hazards(archetype, idx, rng, rest, slingshot, exit_pos)
 	var pickups: Array = _generate_pickups(idx, rng, hazards, slingshot, exit_pos)
 

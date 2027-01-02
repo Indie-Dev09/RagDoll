@@ -172,7 +172,7 @@ func spark(pos: Vector2, color: Color, direction: Vector2, count: int = 6, speed
 		}
 		_push(_particles, entry, CAP_PARTICLES)
 
-func damage_number(pos: Vector2, value, color: Color, crit: bool = false, label: String = "") -> void:
+func damage_number(pos: Vector2, value, color: Color, crit: bool = false, label: String = "", scale: float = 1.0) -> void:
 	var text: String
 	if label != "":
 		text = label
@@ -188,7 +188,7 @@ func damage_number(pos: Vector2, value, color: Color, crit: bool = false, label:
 		"life": 1.2 if crit else 0.9,
 		"drift": rand_range(-24.0, 24.0),
 		"crit": crit,
-		"size": 36 if crit else 20,
+		"size": int((36 if crit else 20) * clampf(scale, 0.5, 3.0)),
 	}
 	_push(_numbers, entry, CAP_NUMBERS)
 

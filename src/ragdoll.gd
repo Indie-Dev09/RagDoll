@@ -269,6 +269,15 @@ func apply_wind(dir: Vector2, force: float) -> void:
 		if not b.freeze:
 			b.linear_velocity += dir * force
 
+# Point 263: apply a mid-air nudge impulse (toward the tap side) to all
+# non-frozen limbs. One per flight, refilled only on a clean pad bounce.
+func apply_impulse(vel: Vector2) -> void:
+	if torso == null:
+		return
+	for b in _bodies:
+		if not b.freeze:
+			b.linear_velocity += vel
+
 func is_live() -> bool:
 	return _live
 
@@ -559,7 +568,7 @@ func _on_body_entered(our_body: RigidBody2D, other: Node2D) -> void:
 	_impact_time[our_body] = now
 	var pos: Vector2 = our_body.global_position
 	var kind: String = String(other.get_meta("kind", "wall"))
-	body_impact.emit(our_body, speed, pos, our_body == head, kind)
+	body_impact.emit(our_body, other, speed, pos, our_body == head, kind)
 
 # --- Internals ---
 
