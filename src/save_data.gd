@@ -190,18 +190,18 @@ var title_modes_unlocked: Dictionary = {}
 # Point 149: near-miss close-to-best tracking.
 var near_miss_close_best_score: int = 0
 var near_miss_close_shown: bool = false
-	# Point 162: perfect rooms — cleared with zero damage taken.
-	var room_perfects: Dictionary = {}
-	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
-	var touch_sensitivity: float = 1.0
-	# Point 162: perfect rooms — cleared with zero damage taken.
-	var room_perfects: Dictionary = {}
-	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
-	var touch_sensitivity: float = 1.0
-	# Point 162: perfect rooms — cleared with zero damage taken.
-	var room_perfects: Dictionary = {}
-	# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
-	var touch_sensitivity: float = 1.0
+# Point 162: perfect rooms — cleared with zero damage taken.
+var room_perfects: Dictionary = {}
+# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
+var touch_sensitivity: float = 1.0
+# Point 162: perfect rooms — cleared with zero damage taken.
+var room_perfects: Dictionary = {}
+# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
+var touch_sensitivity: float = 1.0
+# Point 162: perfect rooms — cleared with zero damage taken.
+var room_perfects: Dictionary = {}
+# Point 169: touch drag sensitivity multiplier (0.5 - 2.0).
+var touch_sensitivity: float = 1.0
 
 # Point 232: general play streak — consecutive days playing any mode, coin bonus day 2/3/7.
 var play_streak: int = 0
@@ -218,6 +218,29 @@ var comeback_shield_date: String = ""
 # Point 236: weekly goals — 3 rotating goals with coin payout, progress saved.
 var weekly_goals: Array = []
 var weekly_goal_week: String = ""
+
+# Point 281: coin-sink cosmetics — trail colours + scarf patterns (config.gd TRAILS / SCARF_PATTERNS).
+var trail_owned: Array = ["cyan"]
+var trail_equipped: String = "cyan"
+var scarf_pattern_owned: Array = ["solid"]
+var scarf_pattern_equipped: String = "solid"
+
+# Point 283: runs played this session (run 3 bonus modifier, run 5 coin chest, stop hook after run 5).
+var session_runs: int = 0
+
+# Point 284: comeback run guarantee — consecutive sub-100m deaths.
+var deaths_under_100_streak: int = 0
+var comeback_guarantee_pending: bool = false
+
+# Point 285: personal-best proximity audio state (reset per run).
+var pb_near_best_notified: bool = false
+var pb_passed_notified: bool = false
+
+# Point 286: idle attract mode state.
+var attract_idle_timer: float = 0.0
+
+# Point 290: portal thumbnail moment pose (debug key).
+var thumbnail_pose_armed: bool = false
 
 # Point 150: perf/size guard — no new assets (no new fields needed).
 
@@ -372,6 +395,23 @@ func _reset_defaults() -> void:
 	# Point 236: weekly goals.
 	weekly_goals = []
 	weekly_goal_week = ""
+	# Point 281: coin-sink cosmetics — trail colours + scarf patterns.
+	trail_owned = ["cyan"]
+	trail_equipped = "cyan"
+	scarf_pattern_owned = ["solid"]
+	scarf_pattern_equipped = "solid"
+	# Point 283: runs played this session.
+	session_runs = 0
+	# Point 284: comeback run guarantee — consecutive sub-100m deaths.
+	deaths_under_100_streak = 0
+	comeback_guarantee_pending = false
+	# Point 285: personal-best proximity audio state (per run).
+	pb_near_best_notified = false
+	pb_passed_notified = false
+	# Point 286: idle attract mode state.
+	attract_idle_timer = 0.0
+	# Point 290: portal thumbnail moment pose (debug key).
+	thumbnail_pose_armed = false
 	# Point 150: perf/size guard — no new assets (no new fields needed).
 	version = SAVE_VERSION
 
@@ -648,6 +688,47 @@ func _apply_dict(d: Dictionary) -> void:
 					"coins": int(wg.get("coins", 0)),
 				})
 	weekly_goal_week = String(d.get("weekly_goal_week", ""))
+	# Point 281: coin-sink cosmetics — trail colours + scarf patterns.
+	var raw_trail_owned: Variant = d.get("trail_owned", [])
+	if typeof(raw_trail_owned) == TYPE_ARRAY and raw_trail_owned.size() > 0:
+		trail_owned = []
+		for t in raw_trail_owned:
+			var ts: String = String(t)
+			if ts != "" and !trail_owned.has(ts):
+				trail_owned.append(ts)
+		if !trail_owned.has("cyan"):
+			trail_owned.append("cyan")
+	else:
+		trail_owned = ["cyan"]
+	trail_equipped = String(d.get("trail_equipped", "cyan"))
+	if !trail_owned.has(trail_equipped):
+		trail_equipped = "cyan"
+	var raw_scarf_owned: Variant = d.get("scarf_pattern_owned", [])
+	if typeof(raw_scarf_owned) == TYPE_ARRAY and raw_scarf_owned.size() > 0:
+		scarf_pattern_owned = []
+		for s in raw_scarf_owned:
+			var ss: String = String(s)
+			if ss != "" and !scarf_pattern_owned.has(ss):
+				scarf_pattern_owned.append(ss)
+		if !scarf_pattern_owned.has("solid"):
+			scarf_pattern_owned.append("solid")
+	else:
+		scarf_pattern_owned = ["solid"]
+	scarf_pattern_equipped = String(d.get("scarf_pattern_equipped", "solid"))
+	if !scarf_pattern_owned.has(scarf_pattern_equipped):
+		scarf_pattern_equipped = "solid"
+	# Point 283: runs played this session.
+	session_runs = int(clamp(int(d.get("session_runs", 0)), 0, 100000))
+	# Point 284: comeback run guarantee.
+	deaths_under_100_streak = int(clamp(int(d.get("deaths_under_100_streak", 0)), 0, 100000))
+	comeback_guarantee_pending = bool(d.get("comeback_guarantee_pending", false))
+	# Point 285: personal-best proximity audio state (per run).
+	pb_near_best_notified = bool(d.get("pb_near_best_notified", false))
+	pb_passed_notified = bool(d.get("pb_passed_notified", false))
+	# Point 286: idle attract mode state.
+	attract_idle_timer = max(0.0, float(d.get("attract_idle_timer", 0.0)))
+	# Point 290: portal thumbnail moment pose (debug key).
+	thumbnail_pose_armed = bool(d.get("thumbnail_pose_armed", false))
 	# Point 162: perfect-room progress for the map gold star.
 	var raw_perfects: Variant = d.get("room_perfects", {})
 	if typeof(raw_perfects) == TYPE_DICTIONARY:
@@ -832,6 +913,23 @@ func _to_json() -> String:
 		# Point 236: weekly goals.
 		"weekly_goals": weekly_goals,
 		"weekly_goal_week": weekly_goal_week,
+		# Point 281: coin-sink cosmetics — trail colours + scarf patterns.
+		"trail_owned": trail_owned,
+		"trail_equipped": trail_equipped,
+		"scarf_pattern_owned": scarf_pattern_owned,
+		"scarf_pattern_equipped": scarf_pattern_equipped,
+		# Point 283: runs played this session.
+		"session_runs": session_runs,
+		# Point 284: comeback run guarantee.
+		"deaths_under_100_streak": deaths_under_100_streak,
+		"comeback_guarantee_pending": comeback_guarantee_pending,
+		# Point 285: personal-best proximity audio state (per run).
+		"pb_near_best_notified": pb_near_best_notified,
+		"pb_passed_notified": pb_passed_notified,
+		# Point 286: idle attract mode state.
+		"attract_idle_timer": attract_idle_timer,
+		# Point 290: portal thumbnail moment pose (debug key).
+		"thumbnail_pose_armed": thumbnail_pose_armed,
 		# Point 162: perfect-room progress.
 		"room_perfects": room_perfects,
 		# Point 169: touch sensitivity setting.
@@ -1028,3 +1126,4 @@ func import_code(code: String) -> bool:
 	_apply_dict(result)
 	save_data()
 	return true
+

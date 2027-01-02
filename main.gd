@@ -31,6 +31,17 @@ var _dbg_fps: int = 0
 var _dbg_draw_calls: int = 0
 var _dbg_live_particles: int = 0
 var _dbg_static_mb: float = 0.0
+# Point 287: frame-time graph — rolling buffer (last 60 frames) + worst-frame ms this session.
+var _dbg_frame_times: Array = []
+var _dbg_frame_idx: int = 0
+var _dbg_worst_frame_ms: float = 0.0
+# Point 288: draw-call trim — skyline windows batched per frame; logged once.
+var _dbg_trim_windows: int = 0
+var _dbg_trim_logged: bool = false
+# Point 290: flight apex tracking for the debug thumbnail pose.
+var _flight_peak_y: float = 0.0
+# Point 290: portal thumbnail moment — armed pose flag (debug key).
+var _thumbnail_pose: bool = false
 
 # Point 253: resize/rotate survival — track viewport size changes so the run
 # is never reset when the iframe resizes or rotates mid-flight.
@@ -471,31 +482,50 @@ var _hand_fade_start: float = 0.0
 var _hand_fade_until: float = 0.0
 var _hand_fade_duration: float = 1.0
 
-	var _room_exit: Vector2 = Vector2.ZERO
-	# Goals ladder (point 34): 3 active goals per run.
-	var _goals: Array = []
-	var _goals_completed: int = 0
-	var _near_miss_count: int = 0
-	var _max_flight_single: int = 0    # best single-launch flight, tenths of a second
-	# Distance traveled (point 39: endless distance banners).
-	var _distance_run: float = 0.0
-	var _best_distance: int = 0
-	var _next_distance_banner: float = 100.0
-	# Combo banking pulse (point 32).
-	var _style_pulse_timer: float = 0.0
-	# Near-miss slow-mo (point 45): hazard clock slows briefly on a near miss.
-	var _slow_mo_until: float = 0.0
-	# Ghost of best endless run (point 46): recorded flight path replayed when
-	# save.ghost_enabled is true (off by default).
-	var _run_path: Array[Vector2] = []
-	var _ghost_path: Array[Vector2] = []
-	var _audio_initialized: bool = false   # audio buffers built lazily after title
-	# Cached star positions (night sky) — generated once, reused each frame (no per-frame RNG).
-	var _star_positions: Array[Vector2] = []
-	# Cached foreground grass tufts — generated once, reused each frame (no per-frame RNG).
-	var _grass_positions: Array = []
-	# Shared RNG for per-frame _draw() randomness (avoids new RandomNumberGenerator each frame).
-	var _draw_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _room_exit: Vector2 = Vector2.ZERO
+# Goals ladder (point 34): 3 active goals per run.
+var _goals: Array = []
+var _goals_completed: int = 0
+var _near_miss_count: int = 0
+var _max_flight_single: int = 0    # best single-launch flight, tenths of a second
+# Distance traveled (point 39: endless distance banners).
+var _distance_run: float = 0.0
+var _best_distance: int = 0
+var _next_distance_banner: float = 100.0
+# Combo banking pulse (point 32).
+var _style_pulse_timer: float = 0.0
+# Near-miss slow-mo (point 45): hazard clock slows briefly on a near miss.
+var _slow_mo_until: float = 0.0
+# Ghost of best endless run (point 46): recorded flight path replayed when
+# save.ghost_enabled is true (off by default).
+var _run_path: Array[Vector2] = []
+var _ghost_path: Array[Vector2] = []
+var _audio_initialized: bool = false   # audio buffers built lazily after title
+# Cached star positions (night sky) — generated once, reused each frame (no per-frame RNG).
+var _star_positions: Array[Vector2] = []
+# Cached foreground grass tufts — generated once, reused each frame (no per-frame RNG).
+var _grass_positions: Array = []
+# Shared RNG for per-frame _draw() randomness (avoids new RandomNumberGenerator each frame).
+var _draw_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+# Point 285: personal-best proximity audio (heartbeat within 10% of best, record jingle once per run).
+var _pb_heartbeat_t: float = 0.0
+var _pb_heartbeat_played: bool = false
+var _pb_passed_played: bool = false
+# Point 289: input-to-photon debug counter (pointer-down -> aim arc visible -> release -> launch).
+var _aim_down_frame: int = 0
+var _launch_frame: int = 0
+var _input_to_photon_worst: int = 0
+# Point 286: idle attract mode (title ghost demo after 20s idle).
+var _attract_idle: float = 0.0
+var _attract_active: bool = false
+# Point 290: portal thumbnail moment pose (debug key).
+var _thumbnail_armed: bool = false
+# Point 284: comeback run guarantee active this room (early pad chain + coin arc, no early hazards).
+var _comeback_guarantee_active: bool = false
+# Point 289: input-to-photon frame counter + debug worst-case log.
+var _frame: int = 0
+var _aim_arc_visible_frame: int = 0
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -554,7 +584,7 @@ func _ready() -> void:
 	ui.title_pressed.connect(_goto_title)
 	ui.card_chosen.connect(_on_card_chosen)
 	ui.next_pressed.connect(_on_next_pressed)
-ui.daily_seed_pressed.connect(_on_copy_daily_seed)
+	ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	ui.reroll_pressed.connect(_reroll_draft)
 	ui.shop_buy.connect(_on_shop_buy)
 	ui.shop_unlock_skin.connect(_on_shop_unlock_skin)
@@ -719,6 +749,9 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	# Point 203: count runs for the every-3rd-run modifier offer (resumes/map replays opt out via _skip_modifier_offer).
 	_runs_played += 1
 	_skip_modifier_offer = false
+	# Point 283: track runs this session (run 3 bonus modifier, run 5 coin chest, stop hook after run 5).
+	save.session_runs += 1
+	save.save_data()
 	# Point 203: apply modifiers chosen in the previous run's offer, then clear them.
 	_apply_next_run_modifiers()
 	_next_run_modifiers = {}
@@ -740,6 +773,12 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	run_seed = weekly_key.hash() if weekly else (daily_key.hash() if daily else Time.get_ticks_msec().to_int())
 	score = 0
 	coins_run = 0
+	# Point 283: run 5 coin chest — bonus coins on the fifth run of the session.
+	if save.session_runs == 5:
+		var _chest: int = 100
+		coins_run += _chest
+		save.add_coins(_chest)
+		ui.push_toast("RUN 5 CHEST", "+%dc bonus" % [_chest], NVConfig.COLORS.gold, "trophy")
 	impacts_total = 0
 	run_time = 0.0
 	best_flick_run = 0
@@ -827,6 +866,14 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 		# Point 200: idle cannon pulse starts counting once aiming begins.
 		_aim_idle_until = 0.0
 		_ghost_arc_shown = false
+		# Point 285: personal-best proximity audio — restore persisted notification
+		# flags so a reloaded run does not replay the record jingle twice.
+		_pb_heartbeat_t = 0.0
+		_pb_heartbeat_played = save.pb_near_best_notified
+		_pb_passed_played = save.pb_passed_notified
+		# Point 286: leave any title attract demo behind when a run starts.
+		_attract_active = false
+		_attract_idle = 0.0
 		# Point 203: every 3rd run offers pick-1-of-2 free modifiers for next run only.
 		if not _skip_modifier_offer and _runs_played > 0 and _runs_played % 3 == 0:
 			_offer_modifier_choice()
@@ -834,6 +881,11 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 			get_tree().paused = true
 
 func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
+	# Point 283: stopping hook — session arc closes after run 5; no run 6.
+	if save.session_runs >= 5:
+		ui.show_title(_title_data())
+		ui.push_toast("SESSION COMPLETE", "Five runs this session", NVConfig.COLORS.gold, "trophy")
+		return
 	# Point 122: a fresh run never resumes a quit run.
 	_clear_continue()
 	save.start_mode = "rooms"
@@ -916,6 +968,9 @@ func _load_room(index: int) -> void:
 	# Point 140: perf budget guard — time room generation.
 	var _gen_start: float = Time.get_ticks_msec() / 1000.0
 	current_room = index
+	# Point 284: arm the comeback guarantee for this endless room.
+	if endless_mode and save.comeback_guarantee_pending:
+		_comeback_guarantee_active = true
 	# Point 194: oversized targets for rooms 1-3, normal from Room 4.
 	_target_scale_mult = 1.5 if current_room <= 3 else 1.0
 	var seed_value: int = daily_key.hash() if daily else run_seed
@@ -932,6 +987,15 @@ func _load_room(index: int) -> void:
 
 	hazard_layer.load_room(room)
 	hazard_layer.reset_near_miss()
+	# Point 284: comeback run guarantee — early pad chain + coin arc, no early hazards (invisible).
+	if _comeback_guarantee_active:
+		_comeback_guarantee_active = false
+		# Point 284: no hazards in the first 150 m of a comeback room (invisible guarantee).
+		hazard_layer.remove_hazards_before(150.0)
+		var _start: Vector2 = ragdoll.get_center()
+		for i in range(6):
+			var _cpos: Vector2 = _start + Vector2(110.0 + float(i) * 75.0, -35.0 * cos(float(i) * 1.0))
+			hazard_layer.spawn_pickup("coin", _cpos, 1)
 	# Time of day keyframes over rooms/distance (point 44):
 	# dawn -> golden hour -> dusk -> deep night as the run pushes into endless.
 	# Point 161: biome tint shifts every 5 rooms — sunset -> dusk -> night —
@@ -976,6 +1040,8 @@ func _load_room(index: int) -> void:
 	slow_mo_active = false
 	# Point 84: restore normal speed if a slow-mo room carries over.
 	get_tree().time_scale = 1.0
+	_thumbnail_pose = false
+	_thumbnail_armed = false
 	# Point 182: sunset bands depend on the time-of-day keyframe; rebuild next frame.
 	_sunset_bands_dirty = true
 	if hazard_layer != null:
@@ -1033,6 +1099,10 @@ func _input(event: InputEvent) -> void:
 			AudioServer.set_listener_attribute(0, "listener", "active", true)
 			if audio != null:
 				audio.set_music_playing(true)
+	# Point 286: idle attract mode — any input exits the ghost demo instantly.
+	if state == GameState.TITLE and _attract_active:
+		_attract_active = false
+		_attract_idle = 0.0
 	# Point 116: tap skips the room intro banner.
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch and event.pressed):
 		# Point 192: one-tap first launch — tap anywhere in the first 5 s
@@ -1085,6 +1155,7 @@ func _input(event: InputEvent) -> void:
 				drag_end = event.position
 				pull_anchor = _current_anchor()
 				dragging = true
+				_aim_down_frame = _frame
 			else:
 				_touch_drag = false
 				_try_launch()
@@ -1094,6 +1165,7 @@ func _input(event: InputEvent) -> void:
 			drag_end = event.position
 			pull_anchor = _current_anchor()
 			dragging = true
+			_aim_down_frame = _frame
 			_touch_drag = true
 		else:
 			_touch_drag = false
@@ -1225,6 +1297,18 @@ func _try_launch() -> void:
 	_pad_charge = 0.0
 
 	ragdoll.launch(velocity)
+	# Point 290: track the flight apex for the debug thumbnail pose.
+	_flight_peak_y = ragdoll.get_center().y
+
+
+	# Point 289: input-to-photon debug — release-to-launch frames, worst-case log
+	_launch_frame = _frame
+	var _i2p: int = _launch_frame - _aim_down_frame
+	if _i2p > _input_to_photon_worst:
+		_input_to_photon_worst = _i2p
+	if _i2p > 2:
+		print("input-to-photon over 2 frames: %d" % _i2p)
+
 	is_launched = true
 	# Point 263: a fresh flight refills the single mid-air nudge.
 	_nudge_available = true
@@ -1259,6 +1343,23 @@ func _physics_process(delta: float) -> void:
 		var _avg_frame: float = _frame_time_acc / float(_frame_samples)
 		_frame_time_acc = 0.0
 		_frame_samples = 0
+
+	# Point 287: rolling frame-time sample for the F3 graph (last 60 frames).
+	var _framems: float = delta * 1000.0
+	if _dbg_frame_times.size() < 60:
+		_dbg_frame_times.append(_framems)
+	else:
+		_dbg_frame_times[_dbg_frame_idx] = _framems
+		_dbg_frame_idx = (_dbg_frame_idx + 1) % 60
+	if _framems > _dbg_worst_frame_ms:
+		_dbg_worst_frame_ms = _framems
+
+	# Point 286: idle attract mode — title ghost demo after 20 s without input.
+	if state == GameState.TITLE and not _attract_active:
+		_attract_idle += delta
+		if _attract_idle >= 20.0:
+			_attract_idle = 0.0
+			_attract_active = true
 		if _avg_frame > 0.022 and not _low_end:
 			_low_end = true
 			save.reduce_flash = true
@@ -1437,6 +1538,18 @@ func _physics_process(delta: float) -> void:
 		# is on the floor, so flight dives never start a roll mid-flight.
 		var _grounded: bool = false
 		if ragdoll != null and is_launched and not settled:
+			# Point 290: track the flight apex; pose the doll at peak when armed.
+			var _doll_y: float = ragdoll.get_center().y
+			_flight_peak_y = min(_flight_peak_y, _doll_y)
+			if _thumbnail_armed:
+				var _doll_vel: Vector2 = ragdoll.get_velocity()
+				if _doll_vel.y > 60.0:
+					# Past the apex — freeze the doll at the peak for the screenshot.
+					ragdoll.place(Vector2(ragdoll.get_center().x, _flight_peak_y))
+					get_tree().time_scale = 0.0
+					_thumbnail_armed = false
+					_thumbnail_pose = true
+					ui.push_toast("THUMBNAIL POSE", "Screenshot ready — tap T to resume", NVConfig.COLORS.gold, "trophy")
 			var _gr: Dictionary = get_world_2d().direct_space_state.intersect_ray(PhysicsRayQueryParameters2D.create(ragdoll.get_center(), ragdoll.get_center() + Vector2(0.0, 34.0)))
 			_grounded = _gr.has("collider")
 		if not _roll_active and _grounded and ragdoll != null:
@@ -2484,6 +2597,9 @@ func _end_run(victory: bool) -> void:
 	if _distance_run > float(_best_distance):
 		_best_distance = int(_distance_run)
 		dist_new_best = true
+		# A new best means the record jingle can be earned again next run.
+		save.pb_passed_notified = false
+		save.pb_near_best_notified = false
 		# Persist the endless best so it survives reloads (point 49).
 		save.best_distance = _best_distance
 		save.save_data()
@@ -2679,6 +2795,15 @@ func _wipeout(reason: String, hazard_pos: Vector2 = Vector2.ZERO, hazard_kind: S
 	_death_freeze_until = Time.get_ticks_msec() / 1000.0 + 0.3
 	hitstop_until = _death_freeze_until
 	ui.push_toast("DIED", wipeout_reason.upper(), NVConfig.COLORS.red, "trophy")
+	# Point 284: comeback run guarantee — count consecutive sub-100m deaths (endless).
+	if endless_mode and _distance_run < 10000.0:
+		save.deaths_under_100_streak += 1
+		if save.deaths_under_100_streak >= 3:
+			save.comeback_guarantee_pending = true
+			save.deaths_under_100_streak = 0
+	else:
+		save.deaths_under_100_streak = 0
+	save.save_data()
 	_end_run(victory: false)
 
 # --- Pause / title / shop ---
@@ -2863,6 +2988,16 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 		KEY_F3:
 			if DEBUG_BUILD:
 				_dbg_show = not _dbg_show
+		# Point 290: portal thumbnail moment — debug pose at flight apex.
+		KEY_T:
+			if DEBUG_BUILD:
+				if _thumbnail_pose:
+					_thumbnail_pose = false
+					get_tree().time_scale = 1.0
+					ui.push_toast("THUMBNAIL CANCELLED", "Resumed", NVConfig.COLORS.dim)
+				elif state == GameState.PLAYING and is_launched and ragdoll != null:
+					_thumbnail_armed = true
+					ui.push_toast("THUMBNAIL ARMED", "Pose at flight apex", NVConfig.COLORS.cyan)
 		# Enter / Space on title and game over are handled by ui_layer.
 
 func _toggle_mute() -> void:
@@ -2954,8 +3089,8 @@ func _toggle_haptics() -> void:
 	save.save_data()
 	_refresh_pause()
 
-	# Point 276: large-text mode — HUD and end-screen text at 130%, persisted, default off.
-	func _toggle_large_text() -> void:
+# Point 276: large-text mode — HUD and end-screen text at 130%, persisted, default off.
+func _toggle_large_text() -> void:
 	save.large_text = not save.large_text
 	save.save_data()
 	_refresh_pause()
@@ -3610,6 +3745,8 @@ func _process(delta: float) -> void:
 	if _delta_guard:
 		delta = min(delta, 0.05)
 		_delta_guard = false
+	# Point 289: frame counter for the input-to-photon debug measurement.
+	_frame += 1
 	# Point 102: session clock runs while a session is active (not on title / game over).
 	if state != GameState.TITLE and state != GameState.OVER:
 		_session_time += delta
@@ -3769,6 +3906,24 @@ func _process(delta: float) -> void:
 
 		# Distance + flight tracking (points 33, 39).
 		_distance_run += _s_speed * delta
+		# Point 285: personal-best proximity audio — heartbeat tick accelerates within
+		# 10% of best distance; passing best plays the record jingle once per run.
+		if endless_mode and _best_distance > 0:
+			var _pb_frac: float = _distance_run / max(1.0, float(_best_distance))
+			if not _pb_passed_played and _distance_run > float(_best_distance):
+				_pb_passed_played = true
+				save.pb_passed_notified = true
+				audio.play("new_best")
+				ui.push_toast("PERSONAL BEST", "New best distance!", NVConfig.COLORS.gold, "trophy")
+			elif _pb_frac >= 0.9 and not _pb_passed_played:
+				_pb_heartbeat_t += delta
+				var _beat: float = 0.12 + (1.0 - _pb_frac) * 0.30
+				if _pb_heartbeat_t >= _beat:
+					_pb_heartbeat_t = 0.0
+					if not _pb_heartbeat_played:
+						_pb_heartbeat_played = true
+						save.pb_near_best_notified = true
+					audio.play("tick", pitch=clampf(1.0 + (1.0 - _pb_frac), 0.8, 1.8))
 		# Point 269: rival marker at 75 % of personal best — passing it triggers
 		# a fanfare sting + coins; beating the best stays the bigger moment.
 		if endless_mode and not _rival_passed and _rival_distance > 0.0 and _distance_run >= _rival_distance * 100.0:
@@ -3936,6 +4091,9 @@ func _draw() -> void:
 	draw_circle(sun_pos, 34.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.30))
 	draw_circle(sun_pos, 14.0, NVConfig.COLORS["sunset_gold"])
 	draw_circle(sun_pos, 6.0, Color(NVConfig.COLORS["sunset_gold"].r, NVConfig.COLORS["sunset_gold"].g, NVConfig.COLORS["sunset_gold"].b, 0.9))
+	# Point 286: idle attract — muted ghost demo flight looping behind PLAY.
+	if state == GameState.TITLE and _attract_active:
+		_draw_attract_demo(sz, center)
 	if state != GameState.TITLE:
 		# Warm light rays through dust (point 60): cheap low-alpha spokes from the sun.
 		var sun_glow: Color = NVConfig.COLORS["sunset_gold"]
@@ -4000,15 +4158,39 @@ func _draw() -> void:
 				draw_rect(rect, Color(NVConfig.COLORS["ink"].r, NVConfig.COLORS["ink"].g, NVConfig.COLORS["ink"].b, _fac))
 				draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, _hc and 2.5 or 1.5)
 				# Lit windows (small warm squares)
+				# Point 288: batch every lit skyline window into a single draw_primitive
+				# call instead of one draw_rect per window (draw-call trim pass).
+				var _win_pts: PackedVector2Array = []
+				var _win_cols: PackedColorArray = []
+				var _win_count: int = 0
 				var wx: float = bx + 8.0
 				while wx < bx + building_w - 8.0:
 					var wy: float = skyline_y - bh + 12.0
 					while wy < skyline_y - 12.0:
-						var lit: bool = (sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6)
-						if lit:
-							draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
+						if sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6:
+							var _x2: float = wx + 5.0
+							var _y2: float = wy + 5.0
+							_win_pts.append(Vector2(wx, wy))
+							_win_pts.append(Vector2(_x2, wy))
+							_win_pts.append(Vector2(wx, _y2))
+							_win_pts.append(Vector2(_x2, wy))
+							_win_pts.append(Vector2(wx, _y2))
+							_win_pts.append(Vector2(_x2, _y2))
+							_win_cols.append(NVConfig.COLORS["sunset_gold"])
+							_win_cols.append(NVConfig.COLORS["sunset_gold"])
+							_win_cols.append(NVConfig.COLORS["sunset_gold"])
+							_win_cols.append(NVConfig.COLORS["sunset_gold"])
+							_win_cols.append(NVConfig.COLORS["sunset_gold"])
+							_win_cols.append(NVConfig.COLORS["sunset_gold"])
+							_win_count += 1
 					wy += 14.0
 					wx += 14.0
+				if _win_pts.size() > 0:
+					draw_primitive(_win_pts, _win_cols, [], null, Transform2D.IDENTITY)
+			_dbg_trim_windows = _win_count
+			if _win_count > 0 and not _dbg_trim_logged:
+				_dbg_trim_logged = true
+				print("Point 288: skyline windows batched — %d window draw_calls -> 1 draw_primitive call" % [_win_count])
 
 			# Night stars (point 44 night keyframe; static field with slow parallax).
 			if _time_of_day > 0.75:
@@ -4397,8 +4579,10 @@ func _draw() -> void:
 			"SOAK DEBUG",
 			"FPS: %d" % [_dbg_fps],
 			"Draw calls: %s" % [dc],
+			"Worst frame: %.1f ms" % [_dbg_worst_frame_ms],
 			"Live particles: %d" % [_dbg_live_particles],
 			"Static memory: %.1f MB" % [_dbg_static_mb],
+			"Skyline trim: %d windows -> 1 call" % [_dbg_trim_windows],
 		"Quality: %s" % ["HI" if _quality_tier == 0 else "MD" if _quality_tier == 1 else "LO"],
 		# Point 221: cold-load timing (ms from app start to first frame).
 		"Cold load: %d ms" % [int(save.ttf_ms)],
@@ -4412,6 +4596,43 @@ func _draw() -> void:
 		for l in lines:
 			draw_string(f, Vector2(pad * 2.0, yy), l, NVConfig.COLORS["text"])
 			yy += line_h
+		# Point 287: rolling frame-time sparkline (last 60 frames).
+		var _sy: float = yy + 6.0
+		var _maxms: float = 33.0
+		for i in range(_dbg_frame_times.size()):
+			var _x: float = pad + 12.0 + float(i) * 3.2
+			var _h: float = clampf(float(_dbg_frame_times[i]) / _maxms, 0.0, 1.0) * 26.0
+			draw_rect(Rect2(_x, _sy - _h, 2.0, _h), NVConfig.COLORS["cyan"])
+		draw_line(Vector2(pad + 10.0, _sy), Vector2(pad + 10.0 + float(_dbg_frame_times.size()) * 3.2, _sy), NVConfig.COLORS["dim"], 1.0)
+
+# Point 286: muted ghost demo flight looping behind PLAY during idle attract mode.
+# Drawn from _draw() on the title screen; no audio plays.
+func _draw_attract_demo(sz: Vector2, center: Vector2) -> void:
+	var _t: float = _cloud_time
+	var _loop: float = fmod(_t, 4.0) / 4.0
+	var _p: Vector2 = Vector2(140.0 + 840.0 * _loop, 560.0 - sin(_loop * PI) * 280.0)
+	# Faint ballistic arc behind the ghost.
+	var _a: Vector2 = Vector2(560.0, 260.0)
+	var _start: Vector2 = Vector2(140.0, 560.0)
+	var _d: Vector2 = (_a - _start).normalized()
+	var _v: Vector2 = _d * 500.0
+	var _pp: Vector2 = _start
+	var _gg: Vector2 = Vector2(0.0, PHYSICS.gravity * gravity_mult)
+	for _ in range(14):
+		draw_circle(_pp, 2.0, Color(NVConfig.COLORS["cyan"], 0.20))
+		_pp = _pp + _v * 0.1
+		_v = _v + _gg * 0.1 * (1.0 - 0.12 * 0.1)
+	# Ghost scarf trail (faint, loops with time).
+	var _trail: PackedVector2Array = []
+	var _sp: Vector2 = _p
+	for k in range(8):
+		_trail.append(_sp)
+		_sp = _sp + Vector2(-12.0 * cos(_t + float(k) * 0.5), 4.0 * sin(_t + float(k)))
+	if _trail.size() > 1:
+		draw_polyline(_trail, Color(NVConfig.COLORS["cyan"], 0.50), 2.0)
+	# Ghost doll at the current pose.
+	draw_circle(_p, 7.0, NVConfig.COLORS["cyan"])
+	draw_circle(_p, 3.0, NVConfig.COLORS["white"])
 
 # Point 165: bounded ring buffer of per-room attempt paths (faint ghost trail).
 func _keep_ghost_last() -> void:
@@ -4529,3 +4750,4 @@ func _on_backup_import() -> void:
 func _on_touch_sensitivity_changed(value: float) -> void:
 	save.touch_sensitivity = clampf(value, 0.5, 2.0)
 	save.save_data()
+

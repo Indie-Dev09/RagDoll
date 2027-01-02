@@ -737,6 +737,25 @@ func _instance_for_node(node: Node) -> Dictionary:
 			return h
 	return {}
 
+# Point 284: comeback run guarantee — remove hazards in the first 150 m of a
+# guaranteed room so the early pad chain + coin arc is hazard-free (invisible;
+# walls, floors, the exit and pickups are left intact).
+func remove_hazards_before(max_x: float) -> int:
+	var removed: int = 0
+	for i in range(_instances.size() - 1, -1, -1):
+		var h: Dictionary = _instances[i]
+		var kind: String = String(h.get("kind", ""))
+		if kind in ["wall", "floor", "exit", "coin", "gem", "power_flick"]:
+			continue
+		var node: Node = h.get("node", null)
+		if node == null or not is_instance_valid(node):
+			continue
+		if float(node.position.x) < max_x:
+			node.queue_free()
+			_instances.remove_at(i)
+			removed += 1
+	return removed
+
 
 # -----------------------------------------------------------------------
 # Draw helpers

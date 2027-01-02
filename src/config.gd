@@ -198,6 +198,26 @@ const SKINS: Dictionary = {
 	"noodle": {"id": "noodle", "name": "Noodle", "cost": 450, "body": "#35E8FF", "scarf": "#C9A6FF", "accent": "#FFFFFF", "desc": "Violet scarf"},
 }
 
+# --- Coin-sink cosmetics (point 281): trail colours + scarf patterns ---
+const TRAIL_ORDER: Array[String] = ["cyan", "gold", "violet", "red", "amber"]
+
+const TRAILS: Dictionary = {
+	"cyan": {"id": "cyan", "name": "Cyan Trail", "cost": 0, "color": "#35E8FF", "desc": "Default arc colour"},
+	"gold": {"id": "gold", "name": "Gold Trail", "cost": 40, "color": "#FFD24A", "desc": "Golden aim arc"},
+	"violet": {"id": "violet", "name": "Violet Trail", "cost": 120, "color": "#9B5CFF", "desc": "Violet aim arc"},
+	"red": {"id": "red", "name": "Red Trail", "cost": 200, "color": "#FF3B5C", "desc": "Crimson aim arc"},
+	"amber": {"id": "amber", "name": "Amber Trail", "cost": 300, "color": "#FFB347", "desc": "Amber aim arc"},
+}
+
+const SCARF_PATTERN_ORDER: Array[String] = ["solid", "striped", "dotted", "braid"]
+
+const SCARF_PATTERNS: Dictionary = {
+	"solid": {"id": "solid", "name": "Solid Scarf", "cost": 0, "desc": "Clean scarf stream"},
+	"striped": {"id": "striped", "name": "Striped Scarf", "cost": 80, "desc": "Band-coloured scarf"},
+	"dotted": {"id": "dotted", "name": "Dotted Scarf", "cost": 160, "desc": "Dot-dash scarf"},
+	"braid": {"id": "braid", "name": "Braid Scarf", "cost": 260, "desc": "Twisted scarf stream"},
+}
+
 # --- Achievements (12, PLAN.md §8) ---
 const ACHIEVEMENTS: Array = [
 	{"id": "first_clear", "title": "First Clear", "desc": "Clear any room", "coins": 50},
