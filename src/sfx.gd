@@ -168,6 +168,14 @@ func set_music_intensity(intensity: float) -> void:
 	if _music_player_b != null:
 		_music_player_b.pitch_scale = 1.0 + _music_intensity * 0.05
 		_music_player_b.volume_db = base_db
+	# Point 274: derive layer tier from intensity so the music layer
+	# follows the combo energy (calm/drums/full with 0.5 s crossfade).
+	var _tier: int = 0
+	if _music_intensity >= 0.66:
+		_tier = 2
+	elif _music_intensity >= 0.33:
+		_tier = 1
+	set_music_layer(_tier)
 
 # Point 255: duck music -12 dB while a portal/rewarded ad is active and
 # restore the normal level when it ends. Mute state is left untouched.
@@ -322,6 +330,28 @@ func _build_streams() -> void:
 		var n: float = _rng.randf_range(-1.0, 1.0)
 		return (n * 0.30 + _sin(t, 90.0) * 0.06)
 	)
+	# Point 275: pad boing — round sine boing for pad bounces.
+	_streams["pad_boing"] = _stream(MIX_RATE, 0.18, func(t):
+		return _sin(t, 220.0) * _env(t, 0.18, 14.0) * (0.7 + 0.3 * _sin(t * 6.0))
+	)
+	# Point 275: hazard click — dry click for hazard impacts.
+	_streams["hazard_click"] = _stream(MIX_RATE, 0.06, func(t):
+		return (_rng.randf_range(-1.0, 1.0) * 0.7 + _sin(t, 2500.0) * 0.3) * _env(t, 0.06, 70.0)
+	)
+	# Point 275: crate knock — wood knock for crate impacts.
+	_streams["crate_knock"] = _stream(MIX_RATE, 0.2, func(t):
+		var f: float = 180.0 * exp(-t * 3.0) + 40.0
+		var n: float = _rng.randf_range(-1.0, 1.0)
+		return (_sin(t, f) * 0.6 + n * 0.4) * _env(t, 0.2, 10.0)
+	)
+
+# Point 274: music intensity layers keyed to combo tier:
+#   x1  -> calm (drone only)
+#   x5  -> + drums
+#   x10 -> full (arp + drums)
+# Layer changes crossfade 0.5 s; mute/volume respected.
+var _music_layer: int = 0   # 0=calm, 1=drums, 2=full
+var _music_layer_stream: Array = []
 
 # Point 215: music loop ~35 s with a chord progression (I–vi–IV–V), crossfaded
 # between two players so the loop never audibly restarts.
@@ -384,3 +414,66 @@ func _build_music() -> void:
 	_music_player_b.loop = true
 	_music_player_b.volume_db = -60.0
 	add_child(_music_player_b)
+	# Point 274: build music layer streams (calm / drums / full).
+	_music_layer_stream = []
+	for layer in range(3):
+		var layer_peak: float = 0.0
+		var layer_pcm: PackedByteArray = PackedByteArray()
+		layer_pcm.resize(n * 2)
+		# Precompute samples to find peak.
+		var layer_samples: PackedFloatArray = PackedFloatArray()
+		layer_samples.resize(n)
+		for i in range(n):
+			var t: float = float(i) / float(rate)
+			var bar: float = floor(t / 8.75)
+			var ci: int = int(bar) % chord_count
+			var c: Array = chords[ci]
+			var drone: float = (_sin(t, float(c[0])) * 0.2 + _sin(t, float(c[2])) * 0.15)
+			var sub: float = _sin(t, float(c[0]) * 0.5) * 0.1
+			var arp: float = (_sin(t, float(c[1])) * 0.15 + _sin(t, float(c[2])) * 0.15) * _env(t % 8.75, 8.75, 1.5)
+			# Drums layer: kick on beat 1 of each bar.
+			var beat: float = mod(t, 8.75)
+			var kick: float = 0.0
+			if beat < 0.1:
+				kick = exp(-beat * 40.0) * 0.6
+			# Snare on beat 4.4.
+			var snare: float = 0.0
+			if beat > 4.3 and beat < 4.45:
+				snare = exp(-(beat - 4.35) * 30.0) * 0.4
+			var v: float = 0.0
+			if layer == 0:
+				v = drone * 0.5   # calm: drone only
+			elif layer == 1:
+				v = (drone + sub + kick * 0.5 + snare * 0.3) * 0.5  # drums
+			else:
+				v = (drone + sub + arp + kick * 0.6 + snare * 0.4) * 0.5  # full
+			layer_samples[i] = v
+			layer_peak = max(layer_peak, abs(v))
+		var layer_gain: float = 0.55 / layer_peak if layer_peak > 0.0 else 1.0
+		for i in range(n):
+			var s: int = clampi(int(layer_samples[i] * layer_gain * 32767.0), -32768, 32767)
+			layer_pcm[i * 2] = s & 255
+			layer_pcm[i * 2 + 1] = (s >> 8) & 255
+		var ls: AudioStreamWAV = AudioStreamWAV.new()
+		ls.format = AudioStreamWAV.FORMAT_16_BITS
+		ls.mix_rate = rate
+		ls.stereo = false
+		ls.data = layer_pcm
+		_music_layer_stream.append(ls)
+
+# Point 274: switch music layer by combo tier; crossfades 0.5 s.
+func set_music_layer(tier: int) -> void:
+	tier = clamp(int(tier), 0, 2)
+	if tier == _music_layer or _music_layer_stream.size() < 3:
+		return
+	var target: AudioStreamWAV = _music_layer_stream[tier]
+	if _music_layer == 0:
+		# First time: start on the calm layer directly.
+		_music_player.stream = target
+		_music_player.volume_db = -14.0
+		if not _music_playing:
+			_music_player.play()
+			_music_playing = true
+	else:
+		crossfade_to(target, 0.5)
+	_music_layer = tier

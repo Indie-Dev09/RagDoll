@@ -51,6 +51,10 @@ var reduce_motion: bool = false
 var haptics: bool = true
 # Point 250: screen shake intensity, 0 (off) to 100 (max), persisted.
 var shake_level: int = 70
+# Point 276: large-text mode — scales HUD/end-screen text 130%, default off.
+var large_text: bool = false
+# Point 278: one-hand keyboard mode — arrows aim, Space launches, hints only in this mode.
+var keyboard_mode: bool = false
 
 # Save format version — used to merge defaults over older saves without wiping progress (point 98).
 var version: int = 2
@@ -250,6 +254,8 @@ func _reset_defaults() -> void:
 	reduce_motion = false   # point 126
 	haptics = true          # point 127
 		shake_level = 70        # point 250: screen shake intensity 0-100
+	large_text = false      # point 276
+	keyboard_mode = false   # point 278
 	best_distance = 0
 	room_perfects = {}
 	touch_sensitivity = 1.0
@@ -449,6 +455,8 @@ func _apply_dict(d: Dictionary) -> void:
 	reduce_motion = bool(d.get("reduce_motion", false))
 	haptics = bool(d.get("haptics", true))
 	shake_level = int(clamp(int(d.get("shake_level", 70)), 0, 100))
+	large_text = bool(d.get("large_text", false))
+	keyboard_mode = bool(d.get("keyboard_mode", false))
 	best_distance = int(clamp(int(d.get("best_distance", 0)), 0, 100000))
 	var raw_top5: Variant = d.get("daily_top5", [])
 	if typeof(raw_top5) == TYPE_ARRAY:
@@ -712,6 +720,8 @@ func _to_json() -> String:
 		"film_grain": film_grain,
 		"reduce_motion": reduce_motion,
 		"shake_level": shake_level,
+		"large_text": large_text,
+		"keyboard_mode": keyboard_mode,
 		"best_distance": best_distance,
 		"daily_top5": daily_top5,
 		"daily_top5_date": daily_top5_date,

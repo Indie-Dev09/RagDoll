@@ -191,9 +191,15 @@ var _bank_available: bool = false
 var _motion: bool = false
 var _high_contrast: bool = false
 var _haptics: bool = false
+# Point 276/277/278: back-reference to main.gd's NVSaveData (assigned by main.gd _ready after load).
+var save: NVSaveData
 # Point 102: session goal text shown on title / pause screens.
 var _title_session_goal: String = ""
 var _pause_session_goal: String = ""
+# Point 280: current goals + bests shown on the pause screen.
+var _pause_goals: Array = []
+var _pause_best_score: int = 0
+var _pause_room_best: int = 0
 # Point 120: comeback chest coins awarded on the next-day title screen.
 var _title_comeback_coins: int = 0
 # Map screen (point 85).
@@ -551,6 +557,10 @@ func show_pause(data: Dictionary = {}) -> void:
 	_motion = data.has("reduce_motion") and data.reduce_motion
 	_high_contrast = data.has("high_contrast") and data.high_contrast
 	_haptics = data.has("haptics") and data.haptics
+	_large_text = data.has("large_text") and data.large_text
+	_pause_goals = data.has("goals") and data["goals"] or []
+	_pause_best_score = data.has("best_score") and data["best_score"] or 0
+	_pause_room_best = data.has("room_best") and data["room_best"] or 0
 	_shake_level = float(save.shake_level)
 	var row: float = cy + 256.0
 	var rw: float = 140.0
@@ -569,10 +579,11 @@ func show_pause(data: Dictionary = {}) -> void:
 	add_btn(rstart, row2, rw, 52.0, _motion and "MOTION: ON" or "MOTION: OFF", motion_pressed)
 	add_btn(rstart + (rw + rgap), row2, rw, 52.0, _high_contrast and "HC: ON" or "HC: OFF", high_contrast_pressed)
 	add_btn(rstart + (rw + rgap) * 2.0, row2, rw, 52.0, _haptics and "HAPTICS: ON" or "HAPTICS: OFF", haptics_pressed)
+		add_btn(rstart + (rw + rgap) * 3.0, row2, rw, 52.0, _large_text and "LARGE TEXT: ON" or "LARGE TEXT: OFF", large_text_pressed)
 	# Point 132: rewarded hint/extra-flick opt-in — supported-guarded, max 2/session.
 	var _hint_btn: bool = data.has("hint_available") and data.hint_available
 	if _hint_btn:
-		add_btn(rstart + (rw + rgap) * 3.0, row2, rw, 52.0, "HINT", hint_pressed)
+		add_btn(rstart + (rw + rgap) * 4.0, row2, rw, 52.0, "HINT", hint_pressed)
 	# Point 169: touch sensitivity slider row.
 	var sens_row: float = row2 + 76.0
 	_sens_track = Rect2(cx - 200.0, sens_row, 400.0, 10.0)
@@ -1309,7 +1320,9 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	var room: int = _hud.has("room") and int(_hud["room"]) or 1
 	var rooms_total: int = _hud.has("rooms_total") and int(_hud["rooms_total"]) or 8
 	var room_text: String = room > rooms_total and "ROOM %d" % [room] or "ROOM %d/%d" % [room, rooms_total]
-	draw_text_ink(room_text, TEXT, 28.0, Vector2(cx, cy))
+	# Point 276: large-text mode scales HUD text 130%.
+	var _lt: float = save.large_text and 1.3 or 1.0
+	draw_text_ink(room_text, TEXT, 28.0 * _lt, Vector2(cx, cy))
 	# Flick pips below room.
 	var flicks: int = _hud.has("flicks") and int(_hud["flicks"]) or 3
 	var flick_max: int = _hud.has("flick_max") and int(_hud["flick_max"]) or 3
@@ -1322,7 +1335,7 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	var goals: Array = _hud.has("goals") and _hud["goals"] or []
 	var gy: float = cy + 58.0
 	if goals.size() > 0:
-		draw_text("GOALS", DIM, 18.0, Vector2(cx, gy))
+		draw_text("GOALS", DIM, 18.0 * _lt, Vector2(cx, gy))
 		gy += 22.0
 		var gw: float = 150.0
 		for g in goals:
@@ -1332,20 +1345,20 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 			var done: bool = g.has("done") and g["done"]
 			var pct: float = clampf(float(prog) / float(max(1, tgt)), 0.0, 1.0)
 			var gcolor: Color = done and GOLD or TEXT
-			draw_text(desc, gcolor, 19.0, Vector2(cx, gy))
+			draw_text(desc, gcolor, 19.0 * _lt, Vector2(cx, gy))
 			draw_rect(Rect2(cx + 172.0, gy + 3.0, gw, 5.0), DIM)
 			draw_rect(Rect2(cx + 172.0, gy + 3.0, gw * pct, 5.0), gcolor)
 			if done:
-				draw_text("DONE", GOLD, 16.0, Vector2(cx + 334.0, gy))
+				draw_text("DONE", GOLD, 16.0 * _lt, Vector2(cx + 334.0, gy))
 			gy += 20.0
 	# Point 114: streak flame — consecutive rooms cleared without failing.
 	var streak: int = _hud.has("streak") and int(_hud["streak"]) or 0
 	if streak > 0:
-		draw_text("STREAK", DIM, 15.0, Vector2(cx, gy))
+		draw_text("STREAK", DIM, 15.0 * _lt, Vector2(cx, gy))
 		var fx: float = cx + 56.0
 		draw_circle(Vector2(fx, gy + 7.0), 8.0, GOLD)
 		draw_circle(Vector2(fx, gy + 7.0), 4.0, BG)
-		draw_text("x%d" % [streak], GOLD, 22.0, Vector2(fx + 20.0, gy + 2.0))
+		draw_text("x%d" % [streak], GOLD, 22.0 * _lt, Vector2(fx + 20.0, gy + 2.0))
 		gy += 34.0
 	# Top-right: score + style + coins.
 	var rx: float = SAFE_RIGHT
@@ -1353,11 +1366,11 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	var style_mult: float = _hud.has("style_mult") and float(_hud["style_mult"]) or 1.0
 	var coins: int = _hud.has("coins") and int(_hud["coins"]) or 0
 	var best_score: int = _hud.has("best_score") and int(_hud["best_score"]) or 0
-	draw_text_ink("SCORE  " + str(score), TEXT, 26.0, Vector2(rx, cy), right=true)
+	draw_text_ink("SCORE  " + str(score), TEXT, 26.0 * _lt, Vector2(rx, cy), right=true)
 	var style_color: Color = style_mult >= 4.0 and GOLD or CYAN
-	draw_text("STYLE  x%d" % [int(style_mult)], style_color, 26.0, Vector2(rx, cy + 32.0), right=true)
-	draw_text("COINS  " + str(coins), GOLD, 26.0, Vector2(rx, cy + 96.0), right=true)
-	draw_text("BEST  " + str(best_score), VIOLET, 20.0, Vector2(rx, cy + 122.0), right=true)
+	draw_text("STYLE  x%d" % [int(style_mult)], style_color, 26.0 * _lt, Vector2(rx, cy + 32.0), right=true)
+	draw_text("COINS  " + str(coins), GOLD, 26.0 * _lt, Vector2(rx, cy + 96.0), right=true)
+	draw_text("BEST  " + str(best_score), VIOLET, 20.0 * _lt, Vector2(rx, cy + 122.0), right=true)
 	# Style chain bar under style chip.
 	var style_t: float = _hud.has("style_t") and float(_hud["style_t"]) or 0.0
 	var bar_w: float = 120.0
@@ -1366,7 +1379,7 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 	# Point 104: combo meter bar under the style chain bar.
 	var combo_meter: float = _hud.has("combo_meter") and float(_hud["combo_meter"]) or 0.0
 	var combo_color: Color = combo_meter >= 50.0 and GOLD or CYAN
-	draw_text("COMBO  %d%%" % [int(combo_meter)], combo_color, 20.0, Vector2(rx, cy + 66.0), right=true)
+	draw_text("COMBO  %d%%" % [int(combo_meter)], combo_color, 20.0 * _lt, Vector2(rx, cy + 66.0), right=true)
 	draw_rect(Rect2(rx - bar_w, cy + 80.0, bar_w, 5.0), DIM)
 	draw_rect(Rect2(rx - bar_w, cy + 80.0, bar_w * clampf(combo_meter / 100.0, 0.0, 1.0), 5.0), combo_color)
 	# Time (daily).
@@ -1382,22 +1395,22 @@ func _draw_gameplay_hud(sz: Vector2) -> void:
 		ring_alpha = 0.45 + 0.45 * sin(time * 10.0)
 		ring_color = RED
 	draw_arc(ring_center, ring_r, 2.0, -TAU * 0.25, -TAU * 0.25 + TAU * ring_pct, Color(ring_color.r, ring_color.g, ring_color.b, ring_alpha * 0.9))
-	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0, Vector2(rx, cy + 144.0), right=true)
+	draw_text("TIME  " + fmt("%0.1fs", time), DIM, 20.0 * _lt, Vector2(rx, cy + 144.0), right=true)
 	# Point 129: room timer vs best pace (green ahead of best, red behind).
 	var room_timer: float = _hud.has("room_timer") and float(_hud["room_timer"]) or 0.0
 	var pace_ahead: bool = _hud.has("pace_ahead") and _hud["pace_ahead"]
 	var pace_color: Color = pace_ahead and NVConfig.COLORS.cyan or NVConfig.COLORS.dim
-	draw_text("ROOM  " + fmt("%0.1fs", room_timer), pace_color, 20.0, Vector2(rx, cy + 168.0), right=true)
+	draw_text("ROOM  " + fmt("%0.1fs", room_timer), pace_color, 20.0 * _lt, Vector2(rx, cy + 168.0), right=true)
 	# Distance (endless mode; point 39).
 	var endless: bool = _hud.has("endless") and _hud["endless"]
 	if endless:
 		var dist_m: int = int(floor(float(_hud.has("distance") and _hud["distance"] or 0.0) / 100.0))
 		var pb_ahead: bool = _hud.has("pb_ahead") and _hud["pb_ahead"]
 		var dist_color: Color = pb_ahead and NVConfig.COLORS.cyan or Color(GOLD.r, GOLD.g, GOLD.b, 0.5)
-		draw_text("DIST  %dm%s" % [dist_m, pb_ahead and " GHOST" or ""], dist_color, 20.0, Vector2(rx, cy + 168.0), right=true)
+		draw_text("DIST  %dm%s" % [dist_m, pb_ahead and " GHOST" or ""], dist_color, 20.0 * _lt, Vector2(rx, cy + 168.0), right=true)
 		var best_dist: int = _hud.has("best_distance") and int(_hud["best_distance"]) or 0
 		if best_dist > 0:
-			draw_text("BEST  %dm" % [best_dist], VIOLET, 20.0, Vector2(rx, cy + 192.0), right=true)
+			draw_text("BEST  %dm" % [best_dist], VIOLET, 20.0 * _lt, Vector2(rx, cy + 192.0), right=true)
 	# Hint pill (bottom center).
 	if _hint_timer > 0.0 and _hint_text != "":
 		_draw_hint_pill(_hint_text)
@@ -1532,11 +1545,13 @@ func _draw_gameover(sz: Vector2) -> void:
 	var next_unlock_cost: int = int(_last_over_data.has("next_unlock_cost") and _last_over_data["next_unlock_cost"] or 0)
 	var next_unlock_needed: int = int(_last_over_data.has("next_unlock_needed") and _last_over_data["next_unlock_needed"] or 0)
 
-	var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
+	# Point 276: large-text mode scales end-screen text 130%.
+var _lt: float = save.large_text and 1.3 or 1.0
+var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
 	var title_color: Color = victory and GOLD or RED
-	draw_text(title_text, title_color, 72.0, Vector2(cx, cy - 130.0), center=true)
+	draw_text(title_text, title_color, 72.0 * _lt, Vector2(cx, cy - 130.0), center=true)
 	if not victory and death_cause != "":
-		draw_text(death_cause.upper(), RED, 24.0, Vector2(cx, cy - 74.0), center=true)
+		draw_text(death_cause.upper(), RED, 24.0 * _lt, Vector2(cx, cy - 74.0), center=true)
 	# Result card panel (point 47).
 	var card: Rect2 = Rect2(cx - 300.0, cy - 60.0, 600.0, 250.0)
 	draw_rect(card, PANEL, true, 10.0)
@@ -1547,11 +1562,11 @@ func _draw_gameover(sz: Vector2) -> void:
 
 	# --- 1-glance result: score, best, delta bar (point 225) ---
 	var sx: float = cx - 210.0
-	draw_text("SCORE", DIM, 18.0, Vector2(sx, cy + 14.0))
-	draw_text(str(score), TEXT, 44.0, Vector2(sx, cy + 36.0))
+	draw_text("SCORE", DIM, 18.0 * _lt, Vector2(sx, cy + 14.0))
+	draw_text(str(score), TEXT, 44.0 * _lt, Vector2(sx, cy + 36.0))
 	var bx: float = cx + 130.0
-	draw_text("BEST", DIM, 18.0, Vector2(bx, cy + 14.0))
-	draw_text(str(best_score), VIOLET, 44.0, Vector2(bx, cy + 36.0))
+	draw_text("BEST", DIM, 18.0 * _lt, Vector2(bx, cy + 14.0))
+	draw_text(str(best_score), VIOLET, 44.0 * _lt, Vector2(bx, cy + 36.0))
 	# Delta % bar between score and best.
 	var _delta_pct: float = 0.0
 	var _delta_text: String = ""
@@ -1565,19 +1580,19 @@ func _draw_gameover(sz: Vector2) -> void:
 	var _bar_w: float = 210.0
 	draw_rect(Rect2(_bar_x, _bar_y, _bar_w, 7.0), SLATE)
 	draw_rect(Rect2(_bar_x, _bar_y, _bar_w * _delta_pct, 7.0), is_new_best and GOLD or CYAN)
-	draw_text(_delta_text, DIM, 15.0, Vector2(_bar_x + _bar_w * 0.5, _bar_y + 19.0), center=true)
+	draw_text(_delta_text, DIM, 15.0 * _lt, Vector2(_bar_x + _bar_w * 0.5, _bar_y + 19.0), center=true)
 
 	# --- Open-loop tease: next scarf/unlock progress beside retry (point 230) ---
 	var _nu_y: float = cy + 92.0
 	if next_unlock_id != "" and next_unlock_cost > 0:
 		var _nu_pct: float = clampf(1.0 - float(next_unlock_needed) / float(max(1, next_unlock_cost)), 0.0, 1.0)
-		draw_text("NEXT SCARF: %s" % [next_unlock_id], DIM, 18.0, Vector2(cx - 190.0, _nu_y))
+		draw_text("NEXT SCARF: %s" % [next_unlock_id], DIM, 18.0 * _lt, Vector2(cx - 190.0, _nu_y))
 		draw_rect(Rect2(cx - 190.0, _nu_y + 20.0, 380.0, 7.0), SLATE)
 		draw_rect(Rect2(cx - 190.0, _nu_y + 20.0, 380.0 * _nu_pct, 7.0), GOLD)
-		draw_text("%d coins to unlock" % [next_unlock_needed], GOLD, 17.0, Vector2(cx, _nu_y + 34.0), center=true)
+		draw_text("%d coins to unlock" % [next_unlock_needed], GOLD, 17.0 * _lt, Vector2(cx, _nu_y + 34.0), center=true)
 	elif not victory:
-		draw_text("PLAY AGAIN TO UNLOCK MORE SCARVES", DIM, 16.0, Vector2(cx, _nu_y), center=true)
-	draw_text("ROOMS  %d   TIME  %s" % [rooms, fmt("%0.1fs", time)], DIM, Vector2(cx, _nu_y + 64.0), center=true)
+		draw_text("PLAY AGAIN TO UNLOCK MORE SCARVES", DIM, 16.0 * _lt, Vector2(cx, _nu_y), center=true)
+	draw_text("ROOMS  %d   TIME  %s" % [rooms, fmt("%0.1fs", time)], DIM, 16.0 * _lt, Vector2(cx, _nu_y + 64.0), center=true)
 
 	# Point 237: nearest-unlock tease — one item only; kind rotates (scarf / modifier / room).
 	var _tease: Dictionary = _last_over_data.has("tease_unlock") and _last_over_data["tease_unlock"] or {}
@@ -1585,18 +1600,18 @@ func _draw_gameover(sz: Vector2) -> void:
 		var _tkind: String = String(_tease.has("kind") and _tease.kind or "scarf").upper()
 		var _tname: String = String(_tease.has("name") and _tease.name or _tease.id)
 		var _tneed: int = int(_tease.has("needed") and _tease.needed or 0)
-		draw_text("NEXT UNLOCK: %s %s — %s" % [_tkind, _tname, _tneed > 0 and "%d coins" % [_tneed] or "ready"], GOLD, 17.0, Vector2(cx, _nu_y + 80.0), center=true)
+		draw_text("NEXT UNLOCK: %s %s — %s" % [_tkind, _tname, _tneed > 0 and "%d coins" % [_tneed] or "ready"], GOLD, 17.0 * _lt, Vector2(cx, _nu_y + 80.0), center=true)
 
 	if is_new_best:
 		var nb_pulse: float = 1.0 + 0.2 * sin(_celebrate_timer * 8.0)
-		var nb_size: float = 30.0 * nb_pulse
+		var nb_size: float = 30.0 * _lt * nb_pulse
 		draw_text("NEW BEST RUN!", GOLD, nb_size, Vector2(cx, _nu_y + 108.0), center=true)
 	# Point 110: thanks after the exit survey is answered.
 	if _last_over_data.has("exit_survey") and _last_over_data.exit_survey != "":
-		draw_text("THANKS FOR THE FEEDBACK", GOLD, 16.0, Vector2(cx, 680.0), center=true)
+		draw_text("THANKS FOR THE FEEDBACK", GOLD, 16.0 * _lt, Vector2(cx, 680.0), center=true)
 	# Point 110: exit survey prompt.
 	if _survey_pending and not is_new_best:
-		draw_text("HOW WAS THE ROOM?", DIM, 16.0, Vector2(cx, 452.0), center=true)
+		draw_text("HOW WAS THE ROOM?", DIM, 16.0 * _lt, Vector2(cx, 452.0), center=true)
 	# Point 163: revive countdown ring over the REVIVE button (gold, alpha 0.9).
 	if _revive_left > 0.0 and _revive_btn_rect.has_no_area() == false:
 		var ring_center: Vector2 = _revive_btn_rect.position + _revive_btn_rect.size * 0.5
@@ -1607,7 +1622,7 @@ func _draw_gameover(sz: Vector2) -> void:
 		var arc_color: Color = Color(GOLD.r, GOLD.g, GOLD.b, 0.9)
 		draw_arc(ring_center, ring_radius, ring_thickness, -TAU * 0.25, arc_end, arc_color)
 		var remain: int = int(ceilf(_revive_left))
-		draw_text(str(remain), GOLD, 24.0, ring_center, center=true)
+		draw_text(str(remain), GOLD, 24.0 * _lt, ring_center, center=true)
 
 func _draw_pause(sz: Vector2) -> void:
 	var cx: float = CENTER_X
@@ -1623,6 +1638,25 @@ func _draw_pause(sz: Vector2) -> void:
 	# Point 102: next session goal on the pause screen.
 	if _pause_session_goal != "":
 		draw_text(_pause_session_goal, DIM, 17.0, Vector2(cx, cy + 300.0), center=true)
+	# Point 280: current goals + bests on the pause screen.
+	var gy: float = cy + 140.0
+	if _pause_goals.size() > 0:
+		draw_text("GOALS", DIM, 17.0, Vector2(cx, gy), center=true)
+		gy += 22.0
+		for g in _pause_goals:
+			var done: bool = g.has("done") and g.done
+			var prog: int = int(g.has("progress") and g.progress or 0)
+			var tgt: int = int(g.has("target") and g.target or 1)
+			var pct: float = clampf(float(prog) / float(max(1, tgt)), 0.0, 1.0)
+			var gcolor: Color = done and GOLD or TEXT
+			draw_text(String(g.has("desc") and g.desc or "Goal"), gcolor, 17.0, Vector2(cx - 150.0, gy))
+			draw_rect(Rect2(cx + 10.0, gy + 3.0, 280.0, 5.0), DIM)
+			draw_rect(Rect2(cx + 10.0, gy + 3.0, 280.0 * pct, 5.0), gcolor)
+			if done:
+				draw_text("DONE", GOLD, 16.0, Vector2(cx + 160.0, gy))
+			gy += 22.0
+		gy += 10.0
+	draw_text("BEST  %d   ROOM BEST  %d" % [_pause_best_score, _pause_room_best], VIOLET, 19.0, Vector2(cx, gy), center=true)
 	# Point 169: touch sensitivity slider — track, fill, handle.
 	var sens_row: float = cy + 386.0
 	var track: Rect2 = _sens_track

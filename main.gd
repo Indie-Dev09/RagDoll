@@ -114,6 +114,11 @@ var _ad_awaiting_resume: bool = false
 # Point 222: death-to-retry — 0.3s freeze showing cause of death, then instant retry.
 var _death_freeze_until: float = 0.0
 var _death_cause: String = ""
+# Point 273: death replay ghost — 2s translucent replay of the fatal arc.
+var _death_path: Array = []
+var _death_replay_until: float = 0.0
+var _death_hazard_pos: Vector2 = Vector2.ZERO
+var _death_hazard_kind: String = ""
 # Point 223: auto-pause on blur + 3-2-1 ghost countdown on resume.
 # The countdown ticks via _resume_countdown_timer (PAUSE_MODE_ALWAYS) so it
 # keeps advancing while the scene tree is paused on blur.
@@ -395,6 +400,10 @@ var drag_start: Vector2 = Vector2.ZERO
 var drag_end: Vector2 = Vector2.ZERO
 var pull_anchor: Vector2 = Vector2.ZERO
 var _room_slingshot: Vector2 = Vector2.ZERO
+# Point 278: one-hand keyboard aim — arrows aim, hold to charge, Space launch.
+var _kb_aim_dir: Vector2 = Vector2(1.0, 0.0)
+var _kb_charge: float = 0.0
+var _kb_aiming: bool = false
 
 # Live doll state
 var is_launched: bool = false
@@ -569,6 +578,7 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	ui.motion_pressed.connect(_toggle_motion)
 	ui.high_contrast_pressed.connect(_toggle_high_contrast)
 	ui.haptics_pressed.connect(_toggle_haptics)
+	ui.large_text_pressed.connect(_toggle_large_text)
 	ui.undo_pressed.connect(_undo_flick)
 	ui.hint_pressed.connect(_on_hint_pressed)
 	ui.double_coins_pressed.connect(_on_double_coins_pressed)
@@ -593,6 +603,7 @@ ui.daily_seed_pressed.connect(_on_copy_daily_seed)
 	# --- Subsystems ---
 	save = NVSaveData.new()
 	save.load_data()
+	ui.save = save
 	audio.set_muted(save.muted)
 
 	portal.boot()
@@ -842,7 +853,10 @@ func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_load_room(1)
 	ui.show_gameplay()
 	# Point 181: first-10-seconds clarity — instant objective, no menu wall.
-	ui.push_toast("REACH THE EXIT", "Flick toward the gold portal", NVConfig.COLORS.cyan, "trophy")
+	if save.keyboard_mode:
+		ui.push_toast("FIRST ROOM", "Arrows aim › Space launch", NVConfig.COLORS.cyan)
+	else:
+		ui.push_toast("REACH THE EXIT", "Flick toward the gold portal", NVConfig.COLORS.cyan, "trophy")
 	portal.gameplay_start()
 	audio.set_music_playing(true)
 
@@ -980,6 +994,11 @@ func _load_room(index: int) -> void:
 	_trick_skyline = false
 	_roll_active = false
 	_roll_dist = 0.0
+	# Point 273: clear death replay ghost for the new room.
+	_death_path.clear()
+	_death_replay_until = 0.0
+	_death_hazard_pos = Vector2.ZERO
+	_death_hazard_kind = ""
 	# Point 116: room intro banner — room tag + best score, 0.8 s, skippable by tap.
 	var _tag: Dictionary = room.has("tag") and room.tag or {}
 	var _tag_name: String = _tag.has("name") and String(_tag["name"]) or "ROOM"
@@ -1338,6 +1357,34 @@ func _physics_process(delta: float) -> void:
 			dragging = false
 			_try_launch()
 
+	# Point 278: keyboard aim — arrow keys aim and charge (hold), Space launches.
+	# Active only in one-hand keyboard mode (save.keyboard_mode).
+	if save.keyboard_mode and state == GameState.PLAYING and not is_launched and not get_tree().paused:
+		var _kb_dir: Vector2 = Vector2.ZERO
+		if Input.is_key_pressed(KEY_LEFT):
+			_kb_dir += Vector2(-1.0, 0.0)
+		if Input.is_key_pressed(KEY_RIGHT):
+			_kb_dir += Vector2(1.0, 0.0)
+		if Input.is_key_pressed(KEY_UP):
+			_kb_dir += Vector2(0.0, -1.0)
+		if Input.is_key_pressed(KEY_DOWN):
+			_kb_dir += Vector2(0.0, 1.0)
+		if _kb_dir.length() > 0.0:
+			_kb_dir = _kb_dir.normalized()
+			if not _kb_aiming:
+				_kb_aiming = true
+				_kb_charge = 0.0
+				dragging = true
+				drag_start = _current_anchor()
+				drag_end = drag_start
+				pull_anchor = drag_start
+				_aim_idle_until = 0.0
+				_hint_escalation_stage = 0
+				_ghost_arc_shown = false
+			_kb_charge = clampf(_kb_charge + delta, 0.0, 1.5)
+			var _kb_pull: float = min(_kb_charge * _kb_charge, 1.0) * PHYSICS.max_pull * launch_power_mult
+			drag_end = drag_start - _kb_dir * _kb_pull
+
 	# Point 226: hint escalation — 0-3s none, 3-5s cannon glow, then one ghost arc.
 	# Any input cancels. Hints are visual only (never a text wall over 8 words).
 	if state == GameState.PLAYING and not is_launched and not dragging and ragdoll != null:
@@ -1518,7 +1565,7 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 		fx_layer.ring(pos, 44.0, NVConfig.COLORS.violet, 0.4)
 
 	if flicks_left <= 0:
-		_wipeout("void" if kind == "pit" else "danger")
+		_wipeout("void" if kind == "pit" else "danger", pos, kind)
 	else:
 		_update_hud()
 
@@ -1588,7 +1635,7 @@ func _on_body_impact(node: Node, other: Node, speed: float, pos: Vector2, is_hea
 		hazard_layer.destroy_wall(other)
 		fx_layer.burst(pos, NVConfig.COLORS.gold, 10, 260.0, 0.5, 2.0)
 		fx_layer.dust_burst(pos, NVConfig.COLORS.slate, 12, 160.0, 0.6)
-		audio.play("crusher", pitch=1.4)
+		audio.play("crate_knock", pitch=1.4)
 
 	var base: int = int(HAZARDS[other_kind]["score"] if HAZARDS.has(other_kind) else 20)
 	var points: int = int(float(base) * style_mult * impact_mult)
@@ -1637,7 +1684,9 @@ func _on_body_impact(node: Node, other: Node, speed: float, pos: Vector2, is_hea
 		if is_head:
 			fx_layer.star_burst(pos, NVConfig.COLORS.white, 10, 30.0, 260.0, 0.35)
 	_add_shake(4.0)
-	audio.play(_hazard_sound(other_kind), pitch=clampf(speed / 300.0 + float(style_chain) * 0.08, 0.7, 2.0))
+	# A shattered crate already played its knock above; don't double-play it.
+	if not (other_kind == "crate" and speed > CRATE_SHATTER_SPEED):
+		audio.play(_hazard_sound(other_kind), pitch=clampf(speed / 300.0 + float(style_chain) * 0.08, 0.7, 2.0))
 
 	if style_chain >= 4:
 		_unlock("style_4")
@@ -1702,7 +1751,7 @@ func _on_hazard_contact(kind: String, pos: Vector2, impulse: float, other: Node)
 				ragdoll._pitch = 0.4
 				hazard_layer.spring_hit(v.length())  # point 58: spring compression + overshoot
 				fx_layer.ring(pos, 30.0, NVConfig.COLORS.gold, 0.25, 4.0)  # bounce pop shockwave
-				audio.play("spring")
+				audio.play("pad_boing")
 		"coin", "gem", "exit", "saw", "spikes", "crusher", "cannon", "ball", "wall", "floor":
 			pass  # handled by coin_collected / exit_reached / body_impact
 
@@ -2553,8 +2602,12 @@ func _end_run(victory: bool) -> void:
 		portal.show_interstitial()
 		portal.gameplay_start()
 
-func _wipeout(reason: String) -> void:
+func _wipeout(reason: String, hazard_pos: Vector2 = Vector2.ZERO, hazard_kind: String = "") -> void:
 	wipeout_reason = reason
+	# Point 273: capture death replay info for the 2s fatal-arc ghost.
+	_death_replay_until = Time.get_ticks_msec() / 1000.0 + 2.0
+	_death_hazard_pos = hazard_pos
+	_death_hazard_kind = hazard_kind
 	# Point 207: count session deaths for the ad timing gate.
 	_deaths_total += 1
 	_deaths_this_run += 1
@@ -2788,6 +2841,24 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 		KEY_B:
 			if state == GameState.PLAYING:
 				_on_bank_pressed()
+		# Point 278: keyboard mode — Space launches the charged aim arc; K toggles it.
+		KEY_SPACE:
+			if save.keyboard_mode and state == GameState.PLAYING and not is_launched and not get_tree().paused and _kb_aiming:
+				_kb_aiming = false
+				dragging = false
+				_aim_idle_until = 0.0
+				_hint_escalation_stage = 0
+				_ghost_arc_shown = false
+				_try_launch()
+		KEY_K:
+			save.keyboard_mode = not save.keyboard_mode
+			save.save_data()
+			if save.keyboard_mode:
+				ui.push_toast("KEYBOARD MODE: ON", "Arrows aim › Space launch", NVConfig.COLORS.cyan)
+			else:
+				ui.push_toast("KEYBOARD MODE: OFF", "Drag to aim › release to launch", NVConfig.COLORS.dim)
+			if get_tree().paused:
+				_refresh_pause()
 		# Point 220: F3 toggles the soak-test debug overlay (debug builds only).
 		KEY_F3:
 			if DEBUG_BUILD:
@@ -2829,6 +2900,11 @@ func _pause_data() -> Dictionary:
 		"reduce_motion": save.reduce_motion,
 		"high_contrast": save.high_contrast,
 		"haptics": save.haptics,
+		"large_text": save.large_text,
+		# Point 280: current goals + bests on the pause screen.
+		"goals": _goals,
+		"best_score": save.best_score,
+		"room_best": int(save.room_best_scores.get(str(current_room), 0)),
 		"larger_aim_dots": save.larger_aim_dots,
 		"touch_sensitivity": save.touch_sensitivity,
 	"film_grain": save.film_grain,
@@ -2875,6 +2951,12 @@ func _toggle_high_contrast() -> void:
 # Point 127: mobile haptics via the guarded navigator.vibrate bridge.
 func _toggle_haptics() -> void:
 	save.haptics = not save.haptics
+	save.save_data()
+	_refresh_pause()
+
+	# Point 276: large-text mode — HUD and end-screen text at 130%, persisted, default off.
+	func _toggle_large_text() -> void:
+	save.large_text = not save.large_text
 	save.save_data()
 	_refresh_pause()
 
@@ -3003,15 +3085,15 @@ func _show_failure_help(cause: String) -> None:
 		return
 	if save.failure_tip_shown:
 		return  # Already shown this session
-	var tip: String = "Try a gentler pull — less power, more control."
+	var tip: String = save.keyboard_mode and "Charge less — tap Space sooner for a softer launch." or "Try a gentler pull — less power, more control."
 	if cause == "too_hard":
-		tip = "Ease back on the pull — shorter drag = softer launch."
+		tip = save.keyboard_mode and "Ease off the charge — release Space earlier." or "Ease back on the pull — shorter drag = softer launch."
 	elif cause == "too_soft":
-		tip = "Pull a bit further — give the doll enough speed to reach the exit."
+		tip = save.keyboard_mode and "Hold longer — charge further to reach the exit." or "Pull a bit further — give the doll enough speed to reach the exit."
 	elif cause == "hazard_timing":
 		tip = "Wait for the hazard to move, then launch into the gap."
 	elif cause == "missed_exit":
-		tip = "Aim toward the glowing exit marker — it’s always at the far side."
+		tip = save.keyboard_mode and "Aim with the arrows and wait for the gap." or "Aim toward the glowing exit marker — it’s always at the far side."
 	ui.push_toast("TIP", tip, NVConfig.COLORS.cyan, "trophy")
 	save.failure_tip_shown = true
 	save.save_data()
@@ -3311,15 +3393,18 @@ func _hazard_color(kind: String) -> Color:
 		return NVConfig.hex(HAZARDS[kind]["color"])
 	return NVConfig.COLORS["white"]
 
+# Point 275: distinct audio shapes — pads round sine boings, hazards dry clicks,
+# crates wood knocks; walls/floors stay soft so surfaces are identifiable ears-open.
 func _hazard_sound(kind: String) -> String:
 	match kind:
-		"spikes": return "spike"
-		"saw": return "saw"
-		"cannon": return "cannon"
-		"ball": return "cannon"
-		"crusher": return "crusher"
-		"laser": return "laser"
-		"spring": return "spring"
+		"spikes": return "hazard_click"
+		"saw": return "hazard_click"
+		"cannon": return "hazard_click"
+		"ball": return "hazard_click"
+		"crusher": return "hazard_click"
+		"laser": return "hazard_click"
+		"spring": return "pad_boing"
+		"crate": return "crate_knock"
 		"fan": return "fan"
 		_: return "bounce_soft"
 
@@ -3706,6 +3791,10 @@ func _process(delta: float) -> void:
 		_run_path.push_back(ragdoll.get_center())
 		if _run_path.size() > 3000:
 			_run_path.remove_at(0)
+		# Point 273: record the last 2 s of flight for the death replay ghost.
+		_death_path.push_back(ragdoll.get_center())
+		if _death_path.size() > 120:
+			_death_path.remove_at(0)
 		# Distance banners every 100m (1 m = 100 px).
 		while _distance_run >= _next_distance_banner * 100.0:
 			ui.show_banner("%dm" % [int(_next_distance_banner)], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 2.0)
@@ -3855,8 +3944,8 @@ func _draw() -> void:
 			var ra: float = float(r) * (TAU / float(ray_count)) + _cloud_time * 0.15
 			var rd: Vector2 = Vector2(cos(ra), sin(ra))
 			var ray_c: Color = Color(sun_glow.r, sun_glow.g, sun_glow.b, 0.04)
-				draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
-				draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
+			draw_line(sun_pos + rd * 20.0, sun_pos + rd * 130.0, ray_c, 2.0)
+			draw_line(sun_pos + rd * 30.0, sun_pos + rd * 110.0, ray_c, 1.0)
 
 	# Point 254: low quality tier skips parallax layers to save fill rate.
 		if _quality_tier < 2 and state != GameState.TITLE:
@@ -3864,33 +3953,33 @@ func _draw() -> void:
 			var cloud_off: Vector2 = cam * 0.15
 			var cloud_cycles: int = int(sz.x / 220.0) + 2
 			for i in range(cloud_cycles):
-			var cx: float = fposmod(float(i) * 220.0 + cloud_off.x, sz.x + 220.0) - 110.0
-			var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
-			var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
-			var ch: float = 44.0
-			# Point 69: depth-of-field feel — far parallax layers (clouds) slightly desaturated,
-			# while the gameplay layer stays tack sharp.
-			var cloud_color: Color = Color(NVConfig.COLORS["text"], 0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7))
-			cloud_color = cloud_color.lerp(Color(0.45, 0.48, 0.58, 1.0), 0.45)
-			draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
-			draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
-			draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
-			draw_circle(Vector2(cx + cw * 0.4, cy + ch * 0.2), ch * 0.45, cloud_color)
+				var cx: float = fposmod(float(i) * 220.0 + cloud_off.x, sz.x + 220.0) - 110.0
+				var cy: float = 100.0 + 60.0 * sin(_cloud_time * 0.5 + float(i) * 1.3)
+				var cw: float = 140.0 + 40.0 * sin(_cloud_time * 0.3 + float(i))
+				var ch: float = 44.0
+				# Point 69: depth-of-field feel — far parallax layers (clouds) slightly desaturated,
+				# while the gameplay layer stays tack sharp.
+				var cloud_color: Color = Color(NVConfig.COLORS["text"], (0.18 + 0.08 * sin(_cloud_time * 0.4 + float(i) * 0.7)) * _fac)
+				cloud_color = cloud_color.lerp(Color(0.45, 0.48, 0.58, 1.0), 0.45)
+				draw_circle(Vector2(cx, cy), ch * 0.5, cloud_color)
+				draw_circle(Vector2(cx + cw * 0.4, cy - ch * 0.2), ch * 0.55, cloud_color)
+				draw_circle(Vector2(cx + cw * 0.8, cy), ch * 0.5, cloud_color)
+				draw_circle(Vector2(cx + cw * 0.4, cy + ch * 0.2), ch * 0.45, cloud_color)
 
 			# --- Birds (parallax layer 2, medium) ---
 			var bird_off: Vector2 = cam * 0.3
 			var bird_cycles: int = int(sz.x / 300.0) + 2
 			for i in range(bird_cycles):
-			var bx: float = fposmod(float(i) * 300.0 + bird_off.x + _bird_time * 40.0, sz.x + 300.0) - 150.0
-			var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
-			var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
-			var bw: float = 18.0 + 6.0 * flap
-			var bird_color: Color = Color(NVConfig.COLORS["ink"], 0.85)
-			# Simple bird silhouette: two curved wings
-			draw_line(Vector2(bx, by), Vector2(bx - bw * 0.5, by - 6.0), bird_color, 2.0)
-			draw_line(Vector2(bx - bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
-			draw_line(Vector2(bx, by), Vector2(bx + bw * 0.5, by - 6.0), bird_color, 2.0)
-			draw_line(Vector2(bx + bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
+				var bx: float = fposmod(float(i) * 300.0 + bird_off.x + _bird_time * 40.0, sz.x + 300.0) - 150.0
+				var by: float = 140.0 + 40.0 * sin(_bird_time * 1.2 + float(i) * 2.1)
+				var flap: float = sin(_bird_time * 10.0 + float(i) * 1.7)
+				var bw: float = 18.0 + 6.0 * flap
+				var bird_color: Color = Color(NVConfig.COLORS["ink"], 0.85 * _fac)
+				# Simple bird silhouette: two curved wings
+				draw_line(Vector2(bx, by), Vector2(bx - bw * 0.5, by - 6.0), bird_color, 2.0)
+				draw_line(Vector2(bx - bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
+				draw_line(Vector2(bx, by), Vector2(bx + bw * 0.5, by - 6.0), bird_color, 2.0)
+				draw_line(Vector2(bx + bw * 0.5, by - 6.0), Vector2(bx, by - 12.0), bird_color, 2.0)
 
 			# --- Parallax skyline silhouettes with lit windows ---
 			var sky_off: Vector2 = cam * 0.5
@@ -3899,34 +3988,35 @@ func _draw() -> void:
 			var building_gap: float = 20.0
 			var building_count: int = int(sz.x / (building_w + building_gap)) + 2
 			for i in range(building_count):
-			var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
-			var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
-			# Point 51: noise-seeded skyline variation so stretches never repeat.
-			var hash: int = abs(run_seed * 1009 + i * 131) % 1000
-			var noise: float = (float(hash % 100) / 100.0) * 2.0 - 1.0
-			bh += noise * 18.0
-			bh = clampf(bh, 80.0, 220.0)
-			var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
-			# Ink-style silhouette
-			draw_rect(rect, NVConfig.COLORS["ink"])
-			draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
-			# Lit windows (small warm squares)
-			var wx: float = bx + 8.0
-			while wx < bx + building_w - 8.0:
-				var wy: float = skyline_y - bh + 12.0
-				while wy < skyline_y - 12.0:
-					var lit: bool = (sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6)
-					if lit:
-						draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
+				var bx: float = fposmod(float(i) * (building_w + building_gap) + sky_off.x, sz.x + 200.0) - 100.0
+				var bh: float = 120.0 + 80.0 * sin(float(i) * 1.7 + 0.5)
+				# Point 51: noise-seeded skyline variation so stretches never repeat.
+				var hash: int = abs(run_seed * 1009 + i * 131) % 1000
+				var noise: float = (float(hash % 100) / 100.0) * 2.0 - 1.0
+				bh += noise * 18.0
+				bh = clampf(bh, 80.0, 220.0)
+				var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
+				# Ink-style silhouette
+				draw_rect(rect, Color(NVConfig.COLORS["ink"].r, NVConfig.COLORS["ink"].g, NVConfig.COLORS["ink"].b, _fac))
+				draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, _hc and 2.5 or 1.5)
+				# Lit windows (small warm squares)
+				var wx: float = bx + 8.0
+				while wx < bx + building_w - 8.0:
+					var wy: float = skyline_y - bh + 12.0
+					while wy < skyline_y - 12.0:
+						var lit: bool = (sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6)
+						if lit:
+							draw_rect(Rect2(wx, wy, 5.0, 5.0), NVConfig.COLORS["sunset_gold"])
 					wy += 14.0
+					wx += 14.0
 
 			# Night stars (point 44 night keyframe; static field with slow parallax).
 			if _time_of_day > 0.75:
-			var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
-			for sp in _star_positions:
-			var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
-			var sy: float = float(sp.y)
-			draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha))
+				var star_alpha: float = clampf((_time_of_day - 0.75) / 0.25, 0.0, 0.7)
+				for sp in _star_positions:
+					var sx: float = fposmod(float(sp.x) + cam.x * 0.05, sz.x + 200.0) - 100.0
+					var sy: float = float(sp.y)
+					draw_rect(Rect2(sx, sy, 1.0, 1.0), Color(NVConfig.COLORS["text"], star_alpha * _fac))
 
 			# --- Subtle halftone / brush texture overlay (low alpha, painterly feel) ---
 			# Reused RNG (no per-frame allocation).
@@ -3935,7 +4025,7 @@ func _draw() -> void:
 				var nx: float = float(_draw_rng.randi_range(0, int(sz.x)))
 				var ny: float = float(_draw_rng.randi_range(0, int(sz.y)))
 				var ns: float = float(_draw_rng.randi_range(2, 8))
-				draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06))
+				draw_rect(Rect2(nx, ny, ns, ns), Color(NVConfig.COLORS["ink"], 0.06 * _fac))
 
 		# --- Foreground ground silhouette (fastest parallax) ---
 		var ground_off: Vector2 = cam * 0.8
@@ -3949,11 +4039,11 @@ func _draw() -> void:
 			var _gx: float = float(_gt["x"])
 			var _gh: float = float(_gt["h"])
 			var _glean: float = _sway
-			draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean, ground_y - _gh), NVConfig.COLORS.ink, 2.0)
-			draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean * 0.5, ground_y - _gh * 0.6), NVConfig.COLORS.sunset_deep, 1.0)
+			draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean, ground_y - _gh), Color(NVConfig.COLORS["ink"].r, NVConfig.COLORS["ink"].g, NVConfig.COLORS["ink"].b, _fac), 2.0)
+			draw_line(Vector2(_gx, ground_y), Vector2(_gx + _glean * 0.5, ground_y - _gh * 0.6), Color(NVConfig.COLORS["sunset_deep"].r, NVConfig.COLORS["sunset_deep"].g, NVConfig.COLORS["sunset_deep"].b, _fac), 1.0)
 		var ground_rect: Rect2 = Rect2(0.0, ground_y, sz.x, 24.0)
-		draw_rect(ground_rect, NVConfig.COLORS["ink"])
-		draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, 1.5)
+		draw_rect(ground_rect, Color(NVConfig.COLORS["ink"].r, NVConfig.COLORS["ink"].g, NVConfig.COLORS["ink"].b, _fac))
+		draw_rect(ground_rect, NVConfig.COLORS["sunset_deep"], false, _hc and 2.5 or 1.5)
 		# Point 52: fine ripple/grain detail texture on large surfaces, low alpha.
 		# Reused RNG (no per-frame allocation).
 		_draw_rng.seed = 1729 + int(_cloud_time * 2.0) % 1000
@@ -3961,13 +4051,13 @@ func _draw() -> void:
 			var rx: float = float(_draw_rng.randi_range(0, int(sz.x)))
 			var ry: float = ground_y + float(_draw_rng.randi_range(0, 24))
 			var rs: float = float(_draw_rng.randi_range(1, 3))
-			draw_rect(Rect2(rx, ry, rs, rs), Color(NVConfig.COLORS["ink"], 0.05))
+			draw_rect(Rect2(rx, ry, rs, rs), Color(NVConfig.COLORS["ink"], 0.05 * _fac))
 		# Rooftop detail on ground
 		var gw: float = 60.0
 		var gx: float = fposmod(ground_off.x, gw)
 		while gx < sz.x:
-			draw_line(Vector2(gx, ground_y), Vector2(gx + gw * 0.5, ground_y - 10.0), NVConfig.COLORS["sunset_deep"], 2.0)
-			draw_line(Vector2(gx + gw * 0.5, ground_y - 10.0), Vector2(gx + gw, ground_y), NVConfig.COLORS["sunset_deep"], 2.0)
+			draw_line(Vector2(gx, ground_y), Vector2(gx + gw * 0.5, ground_y - 10.0), Color(NVConfig.COLORS["sunset_deep"].r, NVConfig.COLORS["sunset_deep"].g, NVConfig.COLORS["sunset_deep"].b, _fac), 2.0)
+			draw_line(Vector2(gx + gw * 0.5, ground_y - 10.0), Vector2(gx + gw, ground_y), Color(NVConfig.COLORS["sunset_deep"].r, NVConfig.COLORS["sunset_deep"].g, NVConfig.COLORS["sunset_deep"].b, _fac), 2.0)
 			gx += gw
 
 		# Point 66: bounced-light tint — warm glow near the ground (undersides), cool sky above.
@@ -3980,6 +4070,8 @@ func _draw() -> void:
 			shake_offset = Vector2(randf_range(-shake, shake), randf_range(-shake, shake))
 
 		# Apply camera offset to all world-space drawing below.
+		var _hc: bool = save.high_contrast
+		var _fac: float = _hc and 0.6 or 1.0
 		var co: Vector2 = cam + shake_offset
 		var c: Color = NVConfig.COLORS["cyan"]
 
@@ -4011,11 +4103,21 @@ func _draw() -> void:
 				var dot_size: float = 2.5 * zoom * pulse
 				if save.larger_aim_dots:
 					dot_size *= 1.7
-				var dot_alpha: float = 0.5 + 0.5 * pulse
-				draw_circle(center + (p - center) * zoom, dot_size, Color(dot_c.r, dot_c.g, dot_c.b, dot_alpha * 0.75))
+				# Point 271: trajectory confidence fade — dots fade with distance
+				# and turn amber where prediction becomes unreliable past the
+				# first bounce (index >= 8).
+				var _dist_frac: float = float(i) / 13.0
+				var _dot_alpha: float = (0.5 + 0.5 * pulse) * (1.0 - _dist_frac * 0.5) * 0.75
+				var _dot_color: Color = dot_c
+				if i >= 8:
+					_dot_color = NVConfig.COLORS["gold"]
+				draw_circle(center + (p - center) * zoom, dot_size, Color(_dot_color.r, _dot_color.g, _dot_color.b, _dot_alpha))
 			draw_line(center + (pull_anchor + co - center) * zoom, center + (drag_end + co - center) * zoom, c, 2.0 * zoom)
 			draw_circle(center + (pull_anchor + co - center) * zoom, 6.0 * zoom, c)
 			draw_circle(center + (drag_end + co - center) * zoom, 5.0 * zoom, Color(c.r, c.g, c.b, 0.5))
+			# Point 278: keyboard hint — arrows/Space guidance, keyboard mode only.
+			if save.keyboard_mode:
+				draw_text("ARROWS AIM   •   SPACE LAUNCH", DIM, 17.0, center + (drag_end + co - center) * zoom + Vector2(0.0, -14.0), center=true)
 
 		# Point 200: dotted ghost arc — suggested shot, animates once on idle aim.
 		if _ghost_arc_shown and _aim_idle_until > 0.0 and Time.get_ticks_msec() / 1000.0 < _aim_idle_until and not dragging and not is_launched and state == GameState.PLAYING:
@@ -4038,7 +4140,7 @@ func _draw() -> void:
 		# Rest position marker (always visible when not launched).
 		if not is_launched and state == GameState.PLAYING:
 			var rp: Vector2 = center + (last_rest_pos + co - center) * zoom
-			draw_rect(Rect2(rp - Vector2(12, 12) * zoom, Vector2(24, 24) * zoom), NVConfig.COLORS["dim"], false, 2.0 * zoom)
+			draw_rect(Rect2(rp - Vector2(12, 12) * zoom, Vector2(24, 24) * zoom), NVConfig.COLORS["dim"], false, (_hc and 3.0 or 2.0) * zoom)
 			draw_circle(center + (last_rest_pos + co - center) * zoom, 4.0 * zoom, NVConfig.COLORS["cyan"])
 
 
@@ -4091,9 +4193,9 @@ func _draw() -> void:
 				var cast: Vector2 = -sun_dir * 120.0 * shadow_scale
 				var sh_alpha: float = shadow_alpha * 0.5
 				for s in range(4):
-				var f: float = float(s) / 3.0
-				var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
-				draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
+					var f: float = float(s) / 3.0
+					var ss: float = 18.0 * zoom * shadow_scale * (1.0 - f * 0.5)
+					draw_circle(shadow_screen + cast * f, ss, Color(NVConfig.COLORS["ink"], sh_alpha * (1.0 - f) * 0.5))
 				# Point 244: landing prediction dot while airborne.
 				_draw_landing_dot(sz, co, zoom)
 
@@ -4126,9 +4228,28 @@ func _draw() -> void:
 					var _lp: Vector2 = center + (_lp_path[_li] + gco - center) * zoom
 					draw_circle(_lp, 2.0 * zoom, _lcol)
 
+		# Point 273: death replay ghost — 2s translucent replay of the fatal arc,
+		# with the killing hazard highlighted. Skippable by retry input.
+		if _death_replay_until > 0.0 and Time.get_ticks_msec() / 1000.0 < _death_replay_until:
+			var _dr_now: float = Time.get_ticks_msec() / 1000.0
+			var _dr_alpha: float = clampf(1.0 - (_dr_now - (_death_replay_until - 2.0)) / 2.0, 0.0, 1.0)
+			var _dcol: Color = NVConfig.COLORS["red"]
+			_dcol.a = 0.35 * _dr_alpha
+			for _di in range(0, _death_path.size(), 4):
+				var _dp: Vector2 = center + (_death_path[_di] + gco - center) * zoom
+				draw_circle(_dp, 3.0 * zoom, _dcol)
+			# Highlight the killing hazard.
+			if _death_hazard_pos.length_squared() > 0.01:
+				var _hp: Vector2 = center + (_death_hazard_pos + gco - center) * zoom
+				var _f2: Font = ThemeDB.fallback_font
+				draw_string(_f2, _hp + Vector2(0.0, -14.0), "DEATH", NVConfig.COLORS["red"], 16)
+				draw_circle(_hp, 10.0 * zoom, NVConfig.COLORS["red"], false, 3.0 * zoom)
+
 		# Title / Game-over / Draft / Pause overlays are drawn by ui_layer; nothing extra here.
 
 		# Exit edge arrow: point toward the portal when it's off-screen (point 35).
+		# Point 272: pulses toward the off-screen goal with distance in metres;
+		# disappears the moment it is on screen.
 		if state == GameState.PLAYING and not exit_reached_this_room:
 			var screen_size: Vector2 = get_viewport_rect().size
 			var screen_center: Vector2 = screen_size * 0.5
@@ -4149,12 +4270,17 @@ func _draw() -> void:
 				var perp: Vector2 = Vector2(-dir.y, dir.x)
 				var head: Color = NVConfig.COLORS["gold"]
 				var ink: Color = NVConfig.COLORS["ink"]
+				var pulse: float = 0.85 + 0.3 * sin(Time.get_ticks_msec() / 1000.0 * 10.0)
 				# Arrow shaft + head (chevron), ink-outlined for painterly readability.
-				draw_line(edge - dir * 14.0, edge + dir * 14.0, head, 3.0)
-				draw_line(edge + dir * 14.0, edge + dir * 6.0 + perp * 9.0, head, 3.0)
-				draw_line(edge + dir * 14.0, edge + dir * 6.0 - perp * 9.0, head, 3.0)
-				draw_line(edge - dir * 14.0, edge - dir * 10.0 + perp * 6.0, ink, 2.0)
-				draw_line(edge - dir * 14.0, edge - dir * 10.0 - perp * 6.0, ink, 2.0)
+				draw_line(edge - dir * 14.0 * pulse, edge + dir * 14.0 * pulse, head, 3.0)
+				draw_line(edge + dir * 14.0 * pulse, edge + dir * 6.0 * pulse + perp * 9.0 * pulse, head, 3.0)
+				draw_line(edge + dir * 14.0 * pulse, edge + dir * 6.0 * pulse - perp * 9.0 * pulse, head, 3.0)
+				draw_line(edge - dir * 10.0 * pulse, edge - dir * 10.0 * pulse + perp * 6.0 * pulse, ink, 2.0)
+				draw_line(edge - dir * 10.0 * pulse, edge - dir * 10.0 * pulse - perp * 6.0 * pulse, ink, 2.0)
+				# Distance in metres (1 m = 100 px).
+				var dist_m: int = int(floor(ragdoll.get_center().distance_to(_room_exit) / 100.0))
+				var _f: Font = ThemeDB.fallback_font
+				draw_string(_f, edge + dir * 20.0 + perp * -10.0, "%dm" % [dist_m], head, 20.0)
 				# Point 181: instant objective arrow during the first 10 seconds — always visible
 				# toward the exit, plus a one-line goal (title -> PLAY -> playing in 1 click).
 				if state == GameState.PLAYING and not exit_reached_this_room and current_room == 1:
@@ -4205,7 +4331,7 @@ func _draw() -> void:
 			draw_line(Vector2(center.x, 64.0), Vector2(_gx, 64.0), NVConfig.COLORS.cyan, 3.0)
 			draw_line(Vector2(_gx, 64.0), Vector2(_gx - _gust_dir.x * 8.0, 64.0 - 9.0), NVConfig.COLORS.cyan, 3.0)
 			draw_line(Vector2(_gx, 64.0), Vector2(_gx - _gust_dir.x * 8.0, 64.0 + 9.0), NVConfig.COLORS.cyan, 3.0)
-			draw_text("WIND GUST", NVConfig.COLORS.cyan, 20.0, Vector2(center.x, 86.0), center=true)
+			ui.draw_text("WIND GUST", NVConfig.COLORS.cyan, 20.0, Vector2(center.x, 86.0), center=true)
 
 		# Point 261: trick-shot callout popup — size and pitch escalate with the chain.
 		var _ct: float = Time.get_ticks_msec() / 1000.0
@@ -4230,13 +4356,13 @@ func _draw() -> void:
 			# Bank: coin stack.
 			draw_rect(Rect2(center.x - _iw - 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["panel"], true, 8.0)
 			draw_rect(Rect2(center.x - _iw - 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["gold"], false, 2.0)
-			draw_text("BANK", NVConfig.COLORS["gold"], 20.0, Vector2(center.x - 14.0 - _iw * 0.5, _cy - 4.0), center=true)
-			draw_text("x%d" % [style_chain], NVConfig.COLORS["text"], 26.0, Vector2(center.x - 14.0 - _iw * 0.5, _cy + 20.0), center=true)
+			ui.draw_text("BANK", NVConfig.COLORS["gold"], 20.0, Vector2(center.x - 14.0 - _iw * 0.5, _cy - 4.0), center=true)
+			ui.draw_text("x%d" % [style_chain], NVConfig.COLORS["text"], 26.0, Vector2(center.x - 14.0 - _iw * 0.5, _cy + 20.0), center=true)
 			# Gamble: chip.
 			draw_rect(Rect2(center.x + 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["panel"], true, 8.0)
 			draw_rect(Rect2(center.x + 14.0, _cy - 34.0, _iw, 68.0), NVConfig.COLORS["violet"], false, 2.0)
-			draw_text("GAMBLE", NVConfig.COLORS["violet"], 20.0, Vector2(center.x + 14.0 + _iw * 0.5, _cy - 4.0), center=true)
-			draw_text("x10", NVConfig.COLORS["text"], 26.0, Vector2(center.x + 14.0 + _iw * 0.5, _cy + 20.0), center=true)
+			ui.draw_text("GAMBLE", NVConfig.COLORS["violet"], 20.0, Vector2(center.x + 14.0 + _iw * 0.5, _cy - 4.0), center=true)
+			ui.draw_text("x10", NVConfig.COLORS["text"], 26.0, Vector2(center.x + 14.0 + _iw * 0.5, _cy + 20.0), center=true)
 			var _hleft: float = clampf((_combo_gamble_until - _ct) / COMBO_GAMBLE_WINDOW, 0.0, 1.0)
 			draw_rect(Rect2(center.x - 100.0, _cy + 44.0, 200.0 * _hleft, 4.0), NVConfig.COLORS["dim"])
 
@@ -4248,7 +4374,7 @@ func _draw() -> void:
 				draw_line(_rp, _rp - Vector2(0.0, 32.0), NVConfig.COLORS.cyan, 3.0)
 				draw_rect(Rect2(_rp.x + 3.0, _rp.y - 40.0, 12.0, 10.0), NVConfig.COLORS.gold)
 				draw_rect(Rect2(_rp.x + 3.0, _rp.y - 40.0, 5.0, 10.0), NVConfig.COLORS.red)
-				draw_text("RIVAL", NVConfig.COLORS.gold, 18.0, _rp + Vector2(16.0, -46.0))
+				ui.draw_text("RIVAL", NVConfig.COLORS.gold, 18.0, _rp + Vector2(16.0, -46.0))
 
 		# Point 62: cinematic colour grade — gentle vignette (warm highlights, indigo shadows).
 		draw_rect(Rect2(Vector2.ZERO, sz), Color(NVConfig.COLORS["ink"], 0.10))
