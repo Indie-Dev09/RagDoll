@@ -75,6 +75,9 @@ var best_streak: int = 0
 var room_best_scores: Dictionary = {}
 # Point 120: comeback reward — last play date for next-day detection.
 var last_play_date: String = ""
+# Point 309: comeback coin shower — one coin arc over the first pad chain
+# after a new personal-best distance, granted on the next run.
+var comeback_coin_shower: bool = false
 
 # Point 191/197.
 var first_launch_done: bool = false
@@ -293,6 +296,8 @@ func _reset_defaults() -> void:
 	best_streak = 0
 	room_best_scores = {}
 	last_play_date = ""
+	# Point 309: comeback coin shower flag.
+	comeback_coin_shower = false
 	# Point 191/197.
 	first_launch_done = false
 	start_mode = "rooms"
@@ -811,6 +816,8 @@ func _to_json() -> String:
 		"best_streak": best_streak,
 		"room_best_scores": room_best_scores,
 		"last_play_date": last_play_date,
+		# Point 309: comeback coin shower flag.
+		"comeback_coin_shower": comeback_coin_shower,
 		# Point 191/197.
 		"first_launch_done": first_launch_done,
 		"start_mode": start_mode,
@@ -1083,6 +1090,20 @@ func update_daily_streak(today: String) -> int:
 	daily_last_date = today
 	save_data()
 	return daily_streak
+
+# Point 302: streak flame — consecutive UTC days played (any mode).
+# Safe to call more than once per day; missing a day resets to 1, no punishment.
+func update_play_streak(today: String) -> int:
+	if today == "" or play_last_date == today:
+		return play_streak
+	var yesterday: String = _yesterday_string()
+	if play_last_date == yesterday:
+		play_streak += 1
+	else:
+		play_streak = 1
+	play_last_date = today
+	save_data()
+	return play_streak
 
 func set_exit_survey(response: String) -> void:
 	# Point 110: store exit survey response locally.

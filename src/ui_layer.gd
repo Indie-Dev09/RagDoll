@@ -112,7 +112,7 @@ var _hint_duration: float = 3.0
 
 # Toasts: array of {title, desc, color, icon, timer, duration, x_offset}
 var _toasts: Array = []
-const TOAST_MAX: int = 3
+const TOAST_MAX: int = 2  # Point 308: toast queue max 2.
 const TOAST_DURATION: float = 3.8
 
 # Ad busy blocker.

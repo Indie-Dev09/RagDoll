@@ -491,6 +491,10 @@ var _max_flight_single: int = 0    # best single-launch flight, tenths of a seco
 # Distance traveled (point 39: endless distance banners).
 var _distance_run: float = 0.0
 var _best_distance: int = 0
+# Point 304: milestone banners — once per run each.
+var _ms_500_done: bool = false
+var _ms_1000_done: bool = false
+var _ms_2500_done: bool = false
 var _next_distance_banner: float = 100.0
 # Combo banking pulse (point 32).
 var _style_pulse_timer: float = 0.0
@@ -837,6 +841,10 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_pb_ghost_distance = float(save.best_distance)  # point 235: endless ghost to beat this run
 	_weekly_distance_accum = 0.0         # point 236: sub-meter distance accumulator
 	_next_distance_banner = 100.0
+	# Point 304: milestone banners — once per run each.
+	_ms_500_done = false
+	_ms_1000_done = false
+	_ms_2500_done = false
 	# Point 104: reset combo meter for new run.
 	_combo_meter = 0.0
 	_combo_bonus_paid = false
@@ -845,6 +853,9 @@ func _begin_run(daily_run: bool, weekly_run: bool = false) -> void:
 	# Point 108: unlock pacing tracking.
 	_session_unlocks = 0
 	_session_start_time = Time.get_ticks_msec() / 1000.0
+	# Point 302: streak flame — consecutive UTC days played (any mode).
+	var _today: String = NVConfig.daily_seed_string()
+	save.update_play_streak(_today)
 	# Point 109: reset ad-break state.
 	_ad_countdown = 0.0
 	_ad_skippable = false
@@ -1032,6 +1043,14 @@ func _load_room(index: int) -> void:
 		var _eband: int = (endless_level - 1) / 5
 		tod = max(tod, max(clampf(float(_eband) * 0.25, 0.0, 1.0), _e))
 	_time_of_day = clampf(tod, 0.0, 0.95)
+	# Point 309: comeback coin shower — coin arc over the first pad chain.
+	if save.comeback_coin_shower:
+		save.comeback_coin_shower = false
+		save.save_data()
+		var _start: Vector2 = _room_slingshot
+		for i in range(6):
+			var _cpos: Vector2 = _start + Vector2(45.0 + float(i) * 60.0, -32.0 * sin(float(i) * 1.4))
+			hazard_layer.spawn_pickup("coin", _cpos, 1)
 
 	last_rest_pos = room.rest
 	# Point 198: fail-forward checkpoint — respawn here on first-minute deaths.
@@ -2712,6 +2731,8 @@ func _end_run(victory: bool) -> void:
 		# Persist the endless best so it survives reloads (point 49).
 		save.best_distance = _best_distance
 		save.save_data()
+		# Point 309: coin shower on the next run after a new personal best.
+		save.comeback_coin_shower = true
 		_ghost_path = _run_path.duplicate()
 
 	if victory:
@@ -2752,6 +2773,8 @@ func _end_run(victory: bool) -> void:
 		"score": score,
 		"rooms": rooms_cleared_run,
 		"distance": _distance_run,
+		# Point 306: session best vs run distance chase bar.
+		"session_best_distance": save.best_distance,
 		"endless": endless_mode,
 		"best_flick": best_flick_run,
 		"time": run_time,
@@ -3691,6 +3714,8 @@ func _title_data() -> Dictionary:
 		"equipped_skin": save.equipped_skin,
 		"version": VERSION,
 		"daily_streak": save.daily_streak,
+		# Point 302: streak flame — shown on title.
+		"play_streak": save.play_streak,
 		"session_goal": _session_goal_text(),
 		# Point 120: comeback chest — nonzero when returning the next day.
 		"comeback_coins": _comeback_award(),
@@ -4072,6 +4097,22 @@ func _process(delta: float) -> void:
 		while _distance_run >= _next_distance_banner * 100.0:
 			ui.show_banner("%dm" % [int(_next_distance_banner)], NVConfig.COLORS.gold, "ENDLESS DISTANCE", 2.0)
 			_next_distance_banner += 100.0
+			# Point 304: milestone banners 500m/1000m/2500m — once per run each.
+			if _distance_run >= 500.0 and not _ms_500_done:
+				_ms_500_done = true
+				ui.show_banner("500M MILESTONE", NVConfig.COLORS.gold, "HALF KILOMETER", 3.0)
+				if fx_layer != null and not save.reduce_motion:
+					fx_layer.confetti_burst(ragdoll.get_center(), 22, 300.0, 1.0, NVConfig.COLORS.gold)
+			if _distance_run >= 1000.0 and not _ms_1000_done:
+				_ms_1000_done = true
+				ui.show_banner("1000M MILESTONE", NVConfig.COLORS.gold, "ONE KILOMETER", 3.0)
+				if fx_layer != null and not save.reduce_motion:
+					fx_layer.confetti_burst(ragdoll.get_center(), 30, 340.0, 1.0, NVConfig.COLORS.gold)
+			if _distance_run >= 2500.0 and not _ms_2500_done:
+				_ms_2500_done = true
+				ui.show_banner("2500M MILESTONE", NVConfig.COLORS.gold, "TWO AND A HALF KILOMETERS", 3.0)
+				if fx_layer != null and not save.reduce_motion:
+					fx_layer.confetti_burst(ragdoll.get_center(), 44, 380.0, 1.0, NVConfig.COLORS.gold)
 			# Point 205: mystery crate — spawn every ~400 m on a risky line, collect on contact.
 			if not _crate_active and _distance_run >= _crate_next_distance:
 				_spawn_crate()
