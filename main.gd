@@ -526,6 +526,22 @@ var _comeback_guarantee_active: bool = false
 # Point 289: input-to-photon frame counter + debug worst-case log.
 var _frame: int = 0
 var _aim_arc_visible_frame: int = 0
+# Point 291: launch anticipation — 120 ms squash + rising creak before the stretch-pop launch.
+var _launch_ready_at: float = 0.0
+var _launch_queued: Vector2 = Vector2.ZERO
+# Point 292: first-bounce teaching — room 1's first pad pulses until the first bounce.
+var _first_bounce_done: bool = false
+var _teach_pad_pos: Vector2 = Vector2.ZERO
+var _teach_pulse_at: float = 0.0
+# Point 294: landing-grade coin multiplier for the next coin pickup.
+var _grade_coin_mult: float = 1.0
+var _grade_mult_until: float = 0.0
+# Point 296: near-miss slow-mo cooldown (max once per 5 s).
+var _nm_slow_cooldown_until: float = 0.0
+# Point 300: silhouette style index, changes at each sunset shift.
+var _sunset_style: int = 0
+# Point 298: aim cancel — true once the pull has moved past the cancel deadzone.
+var _aim_pulled_away: bool = false
 
 # Screen flow
 var wipeout_reason: String = ""
@@ -902,6 +918,15 @@ func _new_run(daily_run: bool, weekly_run: bool = false) -> void:
 	_double_coins_used = false
 	# Point 208: rewarded double-coins — opt-in resets each fresh run (once per run).
 	save.double_coins_this_run = false
+	# Point 291/292/294/296/298/300: per-run reset of Batch 30 state.
+	_launch_ready_at = 0.0
+	_launch_queued = Vector2.ZERO
+	_aim_pulled_away = false
+	_first_bounce_done = false
+	_grade_coin_mult = 1.0
+	_grade_mult_until = 0.0
+	_nm_slow_cooldown_until = 0.0
+	_sunset_style = 0
 	_load_room(1)
 	ui.show_gameplay()
 	# Point 181: first-10-seconds clarity — instant objective, no menu wall.
@@ -1017,6 +1042,8 @@ func _load_room(index: int) -> void:
 
 	exit_reached_this_room = false
 	is_launched = false
+	_launch_ready_at = 0.0
+	_launch_queued = Vector2.ZERO
 	settled = true
 	settle_timer = 0.0
 	flight_timer = 0.0
@@ -1065,6 +1092,11 @@ func _load_room(index: int) -> void:
 	_death_replay_until = 0.0
 	_death_hazard_pos = Vector2.ZERO
 	_death_hazard_kind = ""
+	# Point 292: first-bounce teaching — room 1's first pad pulses until the first bounce.
+	if current_room == 1:
+		_teach_pad_pos = room.slingshot
+		_first_bounce_done = false
+		_teach_pulse_at = 0.0
 	# Point 116: room intro banner — room tag + best score, 0.8 s, skippable by tap.
 	var _tag: Dictionary = room.has("tag") and room.tag or {}
 	var _tag_name: String = _tag.has("name") and String(_tag["name"]) or "ROOM"
@@ -1146,7 +1178,7 @@ func _input(event: InputEvent) -> void:
 					fx_layer.gloss_streak(ragdoll.get_center(), _impulse.normalized(), 34.0, NVConfig.COLORS.cyan, 0.4)
 					audio.play("style_up", pitch=1.8)
 					return
-	if state != GameState.PLAYING or is_launched or get_tree().paused:
+	if state != GameState.PLAYING or is_launched or _launch_ready_at > 0.0 or get_tree().paused:
 		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
@@ -1172,11 +1204,28 @@ func _input(event: InputEvent) -> void:
 			_try_launch()
 	elif event is InputEventMouseMotion and dragging:
 		drag_end = event.position
+		# Point 298: dragging back to the origin cancels the aim cleanly.
+		var _pull_len: float = (drag_end - pull_anchor).length()
+		if not _aim_pulled_away and _pull_len > 14.0:
+			_aim_pulled_away = true
+		elif _aim_pulled_away and _pull_len < 8.0:
+			dragging = false
+			_aim_pulled_away = false
+			_cancel_aim()
 
 func _current_anchor() -> Vector2:
 	if flicks_used_room == 0:
 		return _room_slingshot   # first flick of the room: anchored at the slingshot
 	return ragdoll.get_center()  # later flicks: anchored at the doll
+
+# Point 298: cancel an active aim cleanly with a soft deflate sound.
+func _cancel_aim() -> void:
+	dragging = false
+	_aim_pulled_away = false
+	if ragdoll != null:
+		ragdoll.clear_pull()
+	audio.play("deflate")
+	_update_hud()
 
 # Point 192: one-tap first launch — preset sweet angle at 80% power.
 func _do_one_tap_launch() -> void:
@@ -1188,18 +1237,15 @@ func _do_one_tap_launch() -> void:
 		dir = Vector2(dir.x, -0.6).normalized()
 	var power: float = 0.8 * PHYSICS.max_launch * launch_power_mult
 	var velocity: Vector2 = (dir * power).clamped(PHYSICS.max_launch)
-	ragdoll.launch(velocity)
-	is_launched = true
-	settled = false
-	settle_timer = 0.0
-	flight_timer = 0.0
-	flick_impacts = 0
-	flicks_left -= 1
-	flicks_used_room += 1
-	audio.play("launch")
+	# Point 291: launch anticipation — 120 ms squash + rising creak,
+	# then stretch-pop via _commit_launch().
+	if ragdoll != null:
+		ragdoll.squash_anticipate()
+	audio.play("creak", pitch=0.8)
+	_launch_queued = velocity
+	_launch_ready_at = Time.get_ticks_msec() / 1000.0 + 0.12
 	_update_hud()
-	# Point 199: floating +1 popup at first success.
-	_push_score_popup(ragdoll.get_center(), 1, NVConfig.COLORS.gold, "+1")
+	return
 
 # Point 199: floating +1 / value popup at pickup (coin, gem, combo).
 func _push_score_popup(pos: Vector2, value: int, color: Color, label: String = "") -> void:
@@ -1296,7 +1342,19 @@ func _try_launch() -> void:
 		audio.play("tick", pitch=1.6)   # pad-charge chime
 	_pad_charge = 0.0
 
-	ragdoll.launch(velocity)
+	# Point 291: launch anticipation — hold the crouch squash 120 ms with a
+	# rising creak, then stretch-pop into launch via _commit_launch().
+	if ragdoll != null:
+		ragdoll.squash_anticipate()
+	audio.play("creak", pitch=0.8)
+	_launch_queued = velocity
+	_launch_ready_at = Time.get_ticks_msec() / 1000.0 + 0.12
+	_update_hud()
+	return
+
+# Point 291: launch anticipation — 120 ms squash + rising creak, then the
+# stretch-pop launch. Runs once the anticipation window elapses.
+func _commit_launch(velocity: Vector2) -> void:
 	# Point 290: track the flight apex for the debug thumbnail pose.
 	_flight_peak_y = ragdoll.get_center().y
 
@@ -1309,6 +1367,7 @@ func _try_launch() -> void:
 	if _i2p > 2:
 		print("input-to-photon over 2 frames: %d" % _i2p)
 
+	ragdoll.launch(velocity)
 	is_launched = true
 	# Point 263: a fresh flight refills the single mid-air nudge.
 	_nudge_available = true
@@ -1324,6 +1383,7 @@ func _try_launch() -> void:
 	flick_impacts = 0
 	flicks_left -= 1
 	flicks_used_room += 1
+	audio.play("launch_pop")
 	audio.play("launch")
 	_update_hud()
 
@@ -1445,7 +1505,7 @@ func _physics_process(delta: float) -> void:
 	# events, so click-to-launch stays under 50 ms and aim never depends on
 	# event delivery. _try_launch() guards against double-fire with the
 	# event path in _input().
-	if state == GameState.PLAYING and not is_launched and not get_tree().paused:
+	if state == GameState.PLAYING and not is_launched and _launch_ready_at <= 0.0 and not get_tree().paused:
 		var _pressed: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 		if _pressed:
 			drag_end = Input.get_mouse_position()
@@ -1460,7 +1520,7 @@ func _physics_process(delta: float) -> void:
 
 	# Point 278: keyboard aim — arrow keys aim and charge (hold), Space launches.
 	# Active only in one-hand keyboard mode (save.keyboard_mode).
-	if save.keyboard_mode and state == GameState.PLAYING and not is_launched and not get_tree().paused:
+	if save.keyboard_mode and state == GameState.PLAYING and not is_launched and _launch_ready_at <= 0.0 and not get_tree().paused:
 		var _kb_dir: Vector2 = Vector2.ZERO
 		if Input.is_key_pressed(KEY_LEFT):
 			_kb_dir += Vector2(-1.0, 0.0)
@@ -1514,8 +1574,25 @@ func _physics_process(delta: float) -> void:
 	if state == GameState.PLAYING and not get_tree().paused:
 		# Point 243: coin magnet radius from upgrade level (+15% pickup radius per level).
 		var _mag_lvl: int = save.get_upgrade_level("magnet")
-		hazard_layer.magnet_radius = float(_mag_lvl) * 24.0 + 32.0 if _mag_lvl > 0 else 0.0
+		var _mag_base: float = float(_mag_lvl) * 24.0 + 32.0 if _mag_lvl > 0 else 0.0
+		# Point 297: coin magnet radius +10 % per combo tier.
+		hazard_layer.magnet_radius = clampf(_mag_base * (1.0 + 0.10 * float(style_chain)), 0.0, 1000.0)
 		hazard_layer.update(delta)      # drives the deterministic room clock
+
+		# Point 292: teach pad — oversized pulsing ring on room 1's first pad
+		# until the doll's first bounce.
+		if current_room == 1 and not _first_bounce_done:
+			if now >= _teach_pulse_at:
+				_teach_pulse_at = now + 0.6
+				if fx_layer != null:
+					fx_layer.ring(_teach_pad_pos, 26.0, NVConfig.COLORS.cyan, 0.35, 4.0)
+
+		# Point 291: launch anticipation — once the 120 ms window elapses,
+		# commit the queued launch with the stretch-pop.
+		if _launch_ready_at > 0.0 and now >= _launch_ready_at:
+			_commit_launch(_launch_queued)
+			_launch_queued = Vector2.ZERO
+			_launch_ready_at = 0.0
 
 		if is_launched and not settled:
 			flight_timer += delta
@@ -1529,8 +1606,7 @@ func _physics_process(delta: float) -> void:
 				_on_settled()
 			elif ragdoll.get_center().y > 760.0:
 				_on_hazard_danger("pit", ragdoll.get_center())
-			else:
-				audio.wind_rush(false, 0.0)
+
 
 		# Point 268: landing roll — sliding distance after touchdown scores style
 		# points per metre with a dust trail; stopping cleanly near the goal
@@ -1591,6 +1667,7 @@ func _physics_process(delta: float) -> void:
 
 func _on_settled() -> void:
 	settled = true
+	audio.wind_rush(false, 0.0)   # Point 295: scarf wind cuts on impact.
 	is_launched = false
 	ragdoll.freeze_at_rest()
 	# Coyote grace: brief window after landing to still re-aim / nudge.
@@ -1621,20 +1698,34 @@ func _on_settled() -> void:
 		fx_layer.damage_number(ragdoll.get_center(), _bank, NVConfig.COLORS.gold, label="BANKED +%d" % [_bank])
 		ui.show_banner("COMBO BANKED", NVConfig.COLORS.gold, "Safe points", 1.8)
 
-		# Point 77: landing grade popup (Perfect/Good/Rough) with scale-pop text.
+		# Point 77/294: landing grade stamp (PERFECT / GOOD / ROUGH) with
+		# rotation jitter, plus a coin-multiplier callout beside it for the
+		# next coin pickup.
 		var _grade: String = ""
 		var _grade_c: Color = NVConfig.COLORS.text
+		var _grade_mult: float = 1.0
+		var _grade_mult_label: String = ""
 		if _land_speed < 60.0:
 			_grade = "PERFECT"
 			_grade_c = NVConfig.COLORS.cyan
+			_grade_mult = 2.0
+			_grade_mult_label = "x2 COINS"
 		elif _land_speed < 140.0:
 			_grade = "GOOD"
 			_grade_c = NVConfig.COLORS.gold
+			_grade_mult = 1.5
+			_grade_mult_label = "x1.5 COINS"
 		else:
 			_grade = "ROUGH"
 			_grade_c = NVConfig.COLORS.red
 		if _grade != "":
-			fx_layer.damage_number(ragdoll.get_center(), 0, _grade_c, true, label=_grade)
+			var _gnow: float = Time.get_ticks_msec() / 1000.0
+			var _grot: float = randf_range(-0.45, 0.45)
+			fx_layer.damage_number(ragdoll.get_center(), 0, _grade_c, true, label=_grade, scale=1.4, rot=_grot)
+			if _grade_mult_label != "":
+				fx_layer.damage_number(ragdoll.get_center() + Vector2(34.0, -10.0), 0, NVConfig.COLORS.gold, true, label=_grade_mult_label, scale=1.0, rot=randf_range(-0.25, 0.25))
+			_grade_coin_mult = _grade_mult
+			_grade_mult_until = _gnow + 10.0
 			# Point 152: landing ring burst per grade (Perfect cyan, Good gold, Rough red).
 			if not save.reduce_motion:
 				var _ring_r: float = 28.0 if _grade == "PERFECT" else (34.0 if _grade == "GOOD" else 44.0)
@@ -1665,6 +1756,7 @@ func _on_hazard_danger(kind: String, pos: Vector2) -> void:
 	_fail_pos = ragdoll.get_center()
 	_room_damaged = true
 	is_launched = false
+	audio.wind_rush(false, 0.0)   # Point 295: scarf wind cuts on impact.
 	ragdoll.place(last_rest_pos)
 	ragdoll.freeze_at_rest()
 	settled = true
@@ -1695,6 +1787,9 @@ func _on_body_impact(node: Node, other: Node, speed: float, pos: Vector2, is_hea
 	ragdoll.set_expression("scared")
 
 	impacts_total += 1
+	# Point 292: first-bounce teaching — the teach pad ring stops after the first bounce.
+	if not _first_bounce_done:
+		_first_bounce_done = true
 	_check_goals()
 	flick_impacts += 1
 	# Point 239/236: a wall bounce is a ricochet — counts toward the 100-ricochet
@@ -1879,24 +1974,35 @@ func _on_near_miss(kind: String, pos: Vector2) -> void:
 		_nm_vel = Vector2(1.0, 0.0)
 	fx_layer.speed_lines(pos, _nm_vel, 5, 34.0, NVConfig.COLORS.cyan, 0.15)
 	fx_layer.damage_number(pos, int(SCORE.near_miss), NVConfig.COLORS.cyan, true, label="+%d" % [int(SCORE.near_miss)])
-	# Point 185: near-miss whoosh + slow-mo (0.15 s).
+	# Point 185/296: near-miss whoosh; a pass within 12 px dips time to 0.85x
+	# for 0.4 s + whoosh, capped at once per 5 s.
 	audio.play("whoosh")
-	hazard_layer.time_scale(0.7)
-	_slow_mo_until = Time.get_ticks_msec() / 1000.0 + 0.15
-	_check_goals()
-	# Point 247: near-miss within 12 px — popup + small combo time refill.
 	var _nm_dist: float = (ragdoll.get_center() - pos).length()
-	if _nm_dist < 12.0:
+	var _nm_now: float = Time.get_ticks_msec() / 1000.0
+	if _nm_dist < 12.0 and _nm_now >= _nm_slow_cooldown_until and _slow_mo_until <= 0.0:
+		# Point 247: near-miss within 12 px — popup + small combo time refill.
 		score += 5
 		fx_layer.damage_number(pos, 5, NVConfig.COLORS.violet, true, label="+5 CLOSE")
 		ui.push_toast("NEAR MISS", "+combo time", NVConfig.COLORS.cyan, "trophy")
 		_combo_meter = clampf(_combo_meter + 15.0, 0.0, 100.0)
 		fx_layer.ring(pos, 16.0, NVConfig.COLORS.violet, 0.15, 2.0)
+		hazard_layer.time_scale(0.85)
+		get_tree().time_scale = 0.85
+		_slow_mo_until = _nm_now + 0.4
+		_nm_slow_cooldown_until = _nm_now + 5.0
+	_check_goals()
 	_update_hud()
 
 func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
-	coins_run += value
-	_session_coins += value        # point 102
+	# Point 294: spend a landing grade's coin multiplier on this pickup.
+	var _coin_value: int = value
+	if kind == "coin" or kind == "gem":
+		var _gnow2: float = Time.get_ticks_msec() / 1000.0
+		if _grade_mult_until > 0.0 and _gnow2 < _grade_mult_until:
+			_coin_value = int(float(_coin_value) * _grade_coin_mult)
+			_grade_mult_until = 0.0
+	coins_run += _coin_value
+	_session_coins += _coin_value        # point 102
 	_update_weekly_goal("coins", value)  # point 236: weekly coins goal
 		# Point 115: rare golden pickup — one super-bounce flick, gold-glow telegraphed.
 		if kind == "power_flick":
@@ -1913,8 +2019,11 @@ func _on_coin_collected(kind: String, pos: Vector2, value: int) -> void:
 	if kind == "gem":
 		score += int(SCORE.gem)
 	fx_layer.burst(pos, NVConfig.COLORS.gold, 5)
+	# Point 297: ring pulses on a pickup chain.
+	if style_chain >= 2 and not save.reduce_motion:
+		fx_layer.ring(pos, 16.0 + float(style_chain) * 6.0, NVConfig.COLORS.cyan, 0.2, 3.0)
 	# Point 199: floating +1 popup at pickup.
-	_push_score_popup(pos, value, NVConfig.COLORS.gold, "")
+	_push_score_popup(pos, _coin_value, NVConfig.COLORS.gold, "")
 	# Point 75: coin magnet sparkle trail + ring pulse on collect.
 	var _mag: int = save.get_upgrade_level("magnet")
 	# Point 194: oversized first targets pull with a wider magnet radius.
@@ -2949,6 +3058,10 @@ func _unhandled_key_input(event: InputEventKey) -> void:
 	match event.keycode:
 		KEY_ESCAPE, KEY_P:
 			if state == GameState.PLAYING:
+				if dragging:
+					# Point 298: Esc cancels an active aim cleanly, soft deflate sound.
+					_cancel_aim()
+					return
 				_pause_game()
 			elif state == GameState.PAUSED:
 				_resume_game()
@@ -3809,6 +3922,9 @@ func _process(delta: float) -> void:
 		if style_timer > _decay_window:
 			style_chain -= 1
 			style_timer = 0.0
+			if style_chain == 0:
+				# Point 299: combo pitch ladder reset — descending two-note cue.
+				audio.play("combo_reset")
 			style_mult = clamp(1.0 + float(style_chain) / 4.0, 1.0, 8.0)
 			_update_hud()
 			# Point 267: chain broke while gambling — offer lost, nothing banked.
@@ -3898,9 +4014,11 @@ func _process(delta: float) -> void:
 			_first_launch_ms = Time.get_ticks_msec() - _session_start_ms
 		var _s_speed: float = ragdoll.get_velocity().length()
 		fx_layer.trail_ribbon_step(ragdoll.get_center(), NVConfig.COLORS.cyan, _s_speed)
-		# Point 242: speed lines above the speed threshold, off in reduced motion.
-		if _s_speed > 350.0 and not save.reduce_motion:
-			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 8, 60.0, NVConfig.COLORS.cyan, 0.12)
+		# Point 242/293: speed lines only above 70 % of max speed, opacity scaled.
+		var _sl_thresh: float = PHYSICS.max_launch * 0.7
+		if _s_speed > _sl_thresh and not save.reduce_motion:
+			var _sl_opacity: float = clampf((_s_speed - _sl_thresh) / (PHYSICS.max_launch * 0.3), 0.0, 1.0) * 0.12
+			fx_layer.speed_lines(ragdoll.get_center(), ragdoll.get_velocity(), 8, 60.0, NVConfig.COLORS.cyan, _sl_opacity)
 		# Point 244: landing prediction dot while airborne.
 		_compute_landing_dot()
 
@@ -4153,10 +4271,24 @@ func _draw() -> void:
 				var noise: float = (float(hash % 100) / 100.0) * 2.0 - 1.0
 				bh += noise * 18.0
 				bh = clampf(bh, 80.0, 220.0)
-				var rect: Rect2 = Rect2(bx, skyline_y - bh, building_w, bh)
+				# Point 300: silhouettes change at each sunset shift
+				# (flat tops / tall spires / squat blocks).
+				var _style_bh: float = bh
+				var _sy: float = skyline_y - bh
+				if _sunset_style == 1:
+					_style_bh = bh * 1.3 + 14.0   # tall spires
+					_sy = skyline_y - _style_bh
+				elif _sunset_style == 2:
+					_style_bh = bh * 0.7           # squat blocks
+					_sy = skyline_y - _style_bh
+				var rect: Rect2 = Rect2(bx, _sy, building_w, _style_bh)
 				# Ink-style silhouette
 				draw_rect(rect, Color(NVConfig.COLORS["ink"].r, NVConfig.COLORS["ink"].g, NVConfig.COLORS["ink"].b, _fac))
 				draw_rect(rect, NVConfig.COLORS["sunset_deep"], false, _hc and 2.5 or 1.5)
+				if _sunset_style == 1 and _sy > 0.0:
+					var _ink: Color = Color(NVConfig.COLORS["ink"].r, NVConfig.COLORS["ink"].g, NVConfig.COLORS["ink"].b, _fac)
+					draw_line(Vector2(bx, _sy), Vector2(bx + building_w * 0.5, _sy - 16.0), _ink, 2.0)
+					draw_line(Vector2(bx + building_w * 0.5, _sy - 16.0), Vector2(bx + building_w, _sy), _ink, 2.0)
 				# Lit windows (small warm squares)
 				# Point 288: batch every lit skyline window into a single draw_primitive
 				# call instead of one draw_rect per window (draw-call trim pass).
@@ -4165,8 +4297,8 @@ func _draw() -> void:
 				var _win_count: int = 0
 				var wx: float = bx + 8.0
 				while wx < bx + building_w - 8.0:
-					var wy: float = skyline_y - bh + 12.0
-					while wy < skyline_y - 12.0:
+					var wy: float = _sy + 12.0
+					while wy < _sy + _style_bh - 12.0:
 						if sin(wx * 0.3 + wy * 0.2 + _cloud_time * 0.2) > 0.6:
 							var _x2: float = wx + 5.0
 							var _y2: float = wy + 5.0

@@ -333,6 +333,15 @@ func squash_impact(speed: float, is_head: bool) -> void:
 	if is_head:
 		set_expression("dizzy", 0.5)
 
+# Point 291: launch anticipation — crouch squash held for 120 ms before launch,
+# recovered over SQUASH_TIME in _physics_process.
+func squash_anticipate() -> void:
+	if torso == null:
+		return
+	_squash_timer = SQUASH_TIME
+	_axis = 0.50
+	_perp = 1.40
+
 func flash(color: Color, time: float = 0.12) -> void:
 	# Brief tint applied to the drawing until the timer expires.
 	_flash_color = color

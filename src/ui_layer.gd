@@ -48,6 +48,8 @@ signal motion_pressed()
 signal high_contrast_pressed()
 # Point 127: haptics toggle in pause.
 signal haptics_pressed()
+# Point 276: large-text mode toggle (130% HUD / end-screen text).
+signal large_text_pressed()
 # Point 128: undo button on the gameplay HUD.
 signal undo_pressed()
 # Point 204: bank-or-risk combo — lock bonus coins before a wipeout.
@@ -579,7 +581,7 @@ func show_pause(data: Dictionary = {}) -> void:
 	add_btn(rstart, row2, rw, 52.0, _motion and "MOTION: ON" or "MOTION: OFF", motion_pressed)
 	add_btn(rstart + (rw + rgap), row2, rw, 52.0, _high_contrast and "HC: ON" or "HC: OFF", high_contrast_pressed)
 	add_btn(rstart + (rw + rgap) * 2.0, row2, rw, 52.0, _haptics and "HAPTICS: ON" or "HAPTICS: OFF", haptics_pressed)
-		add_btn(rstart + (rw + rgap) * 3.0, row2, rw, 52.0, _large_text and "LARGE TEXT: ON" or "LARGE TEXT: OFF", large_text_pressed)
+	add_btn(rstart + (rw + rgap) * 3.0, row2, rw, 52.0, _large_text and "LARGE TEXT: ON" or "LARGE TEXT: OFF", large_text_pressed)
 	# Point 132: rewarded hint/extra-flick opt-in — supported-guarded, max 2/session.
 	var _hint_btn: bool = data.has("hint_available") and data.hint_available
 	if _hint_btn:
@@ -1018,12 +1020,12 @@ func _process(delta: float) -> void:
 	if _debug_press:
 		_debug_press_t += delta
 		var mp: Vector2 = get_viewport().get_mouse_position()
-	if _debug_press_t >= 0.6 and _debug_rect.has_point(mp):
-		_debug_readout = not _debug_readout
-		_debug_press = false
-		_debug_press_t = 0.0
-elif _debug_press_t > 0.0:
-	_debug_press_t = 0.0
+		if _debug_press_t >= 0.6 and _debug_rect.has_point(mp):
+			_debug_readout = not _debug_readout
+			_debug_press = false
+			_debug_press_t = 0.0
+		elif _debug_press_t > 0.0:
+			_debug_press_t = 0.0
 # Celebration timer: counts up while a new-best game-over is on screen.
 	if screen_name == "gameover" and _over_new_best:
 		_celebrate_timer = clampf(_celebrate_timer + delta, 0.0, 2.0)
@@ -1076,9 +1078,9 @@ func _draw() -> void:
 		_draw_rect(Rect2(Vector2.ZERO, sz), Color(BG, 0.55))
 		draw_text("AD", RED, 48.0, Vector2(CENTER_X, CENTER_Y), center=true)
 # Point 187: sunset wipe overlay — drawn on top of any screen.
-if _wipe_alpha > 0.0:
-	var sz: Vector2 = get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, sz), Color(0.08, 0.04, 0.12, _wipe_alpha * 0.8))
+	if _wipe_alpha > 0.0:
+		var sz: Vector2 = get_viewport_rect().size
+		draw_rect(Rect2(Vector2.ZERO, sz), Color(0.08, 0.04, 0.12, _wipe_alpha * 0.8))
 
 # Draw every interactive button (frame-stable). Cards, shop items and map dots
 # are drawn by their own screen drawers and are skipped here.
@@ -1173,7 +1175,7 @@ func _draw_title(sz: Vector2) -> void:
 	var hint_line: String = "DRAG BACK TO LAUNCH  •  RELEASE TO FLY  •  1-3 PICK CARDS  •  R RESTART"
 	if _title_session_goal != "":
 		hint_line = hint_line + "   |   NEXT SESSION: " + _title_session_goal
-draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
+	draw_text(hint_line, DIM, 20.0, Vector2(cx, 672.0), center=true)
 	# Point 142: coach marks — three contextual overlays that dismiss on doing.
 	if not _title_first_clear_done:
 		if _coach_drag_visible:
@@ -1546,8 +1548,8 @@ func _draw_gameover(sz: Vector2) -> void:
 	var next_unlock_needed: int = int(_last_over_data.has("next_unlock_needed") and _last_over_data["next_unlock_needed"] or 0)
 
 	# Point 276: large-text mode scales end-screen text 130%.
-var _lt: float = save.large_text and 1.3 or 1.0
-var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
+	var _lt: float = save.large_text and 1.3 or 1.0
+	var title_text: String = victory and "STUNT LEGEND" or "WIPEOUT"
 	var title_color: Color = victory and GOLD or RED
 	draw_text(title_text, title_color, 72.0 * _lt, Vector2(cx, cy - 130.0), center=true)
 	if not victory and death_cause != "":

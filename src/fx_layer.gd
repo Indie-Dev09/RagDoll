@@ -172,7 +172,7 @@ func spark(pos: Vector2, color: Color, direction: Vector2, count: int = 6, speed
 		}
 		_push(_particles, entry, CAP_PARTICLES)
 
-func damage_number(pos: Vector2, value, color: Color, crit: bool = false, label: String = "", scale: float = 1.0) -> void:
+func damage_number(pos: Vector2, value, color: Color, crit: bool = false, label: String = "", scale: float = 1.0, rot: float = 0.0) -> void:
 	var text: String
 	if label != "":
 		text = label
@@ -189,6 +189,7 @@ func damage_number(pos: Vector2, value, color: Color, crit: bool = false, label:
 		"drift": rand_range(-24.0, 24.0),
 		"crit": crit,
 		"size": int((36 if crit else 20) * clampf(scale, 0.5, 3.0)),
+		"rot": rot,
 	}
 	_push(_numbers, entry, CAP_NUMBERS)
 
@@ -714,6 +715,9 @@ func _draw() -> void:
 		var np: Vector2 = nm["pos"]
 		var text: String = nm["text"]
 		var size: int = nm["size"]
+		var nr: float = float(nm.get("rot", 0.0))
+		if nr != 0.0:
+			draw_set_transform(np, nr, Vector2.ONE)
 		if nm["crit"]:
 			var off: int = 3
 			var oc: Color = Color(0.0, 0.0, 0.0, OUTLINE_ALPHA * a)
@@ -722,6 +726,8 @@ func _draw() -> void:
 			draw_string(np + Vector2(-off, off), text, _font, size, oc)
 			draw_string(np + Vector2(off, off), text, _font, size, oc)
 		draw_string(np, text, _font, size, Color(c.r, c.g, c.b, c.a * a))
+		if nr != 0.0:
+			draw_set_transform(np, 0.0, Vector2.ONE)
 
 	# 7. flash — full-viewport additive rect, fades out
 	for fl in _flashes:

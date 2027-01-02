@@ -344,6 +344,28 @@ func _build_streams() -> void:
 		var n: float = _rng.randf_range(-1.0, 1.0)
 		return (_sin(t, f) * 0.6 + n * 0.4) * _env(t, 0.2, 10.0)
 	)
+	# Point 291: launch anticipation creak — rising pitched noise over ~120 ms.
+	_streams["creak"] = _stream(MIX_RATE, 0.14, func(t):
+		var f: float = 90.0 + 900.0 * clampf(t / 0.14, 0.0, 1.0)
+		var n: float = _rng.randf_range(-1.0, 1.0) * 0.35
+		return (_sin(t, f) * 0.6 + n * 0.4) * _env(t, 0.14, 20.0)
+	)
+	# Point 291: stretch-pop on launch — quick downward chirp + pop.
+	_streams["launch_pop"] = _stream(MIX_RATE, 0.12, func(t):
+		var f: float = 700.0 * exp(-t * 24.0) + 140.0
+		var n: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 60.0) * 0.5
+		return (_sin(t, f) * 0.7 + n) * _env(t, 0.12, 35.0)
+	)
+	# Point 298: soft deflate for aim cancel.
+	_streams["deflate"] = _stream(MIX_RATE, 0.18, func(t):
+		var f: float = 220.0 * exp(-t * 9.0) + 50.0
+		return _sin(t, f) * _env(t, 0.18, 14.0)
+	)
+	# Point 299: combo pitch ladder reset — descending two-note cue.
+	_streams["combo_reset"] = _stream(MIX_RATE, 0.35, func(t):
+		var f: float = 800.0 if t < 0.17 else 560.0
+		return _sin(t, f) * _env(t, 0.35, 10.0)
+	)
 
 # Point 274: music intensity layers keyed to combo tier:
 #   x1  -> calm (drone only)
